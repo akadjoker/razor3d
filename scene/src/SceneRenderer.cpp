@@ -1510,7 +1510,15 @@ void SceneRenderer::draw_view(Scene& scene, const RenderView& v)
     {
         Material* mat = item.material;
         ReflectiveMaterial* refl = mat ? mat->as<ReflectiveMaterial>() : nullptr;
-        bool wantReflective = refl && refl->env_gpu_ready;
+        // prefer the scene's own shared skybox cubemap when one is set —
+        // effectively free (already loaded for sky rendering) and matches
+        // how Mojo3D/Wonkey do it (Scene.EnvTexture = Scene.SkyTexture,
+        // one texture every reflective material in the scene samples).
+        // Falls back to this material's own live per-frame capture
+        // (capture_reflective_materials) only when there's no skybox to
+        // reflect instead — e.g. a procedural-sky scene like
+        // zekeonyoursix, which has no cubemap texture to share.
+        bool wantReflective = refl && (m_skybox || refl->env_gpu_ready);
 
         if (wantReflective != reflectiveBound)
         {
@@ -1532,7 +1540,8 @@ void SceneRenderer::draw_view(Scene& scene, const RenderView& v)
         {
             if (mat != prevMat)
             {
-                refl->env_cubemap.Bind(0);
+                gl::Texture* env = m_skybox ? m_skybox : &refl->env_cubemap;
+                env->Bind(0);
                 gl::Texture* diffuse = refl->diffuse ? refl->diffuse : &m_white;
                 diffuse->Bind(1);
                 m_reflective.SetVec3(m_locRBaseColor, refl->base_color.x, refl->base_color.y,
@@ -1850,6 +1859,10 @@ static void ensureMaterialEnvGpu(ReflectiveMaterial& mat)
 void SceneRenderer::capture_reflective_materials(Scene& scene, const Mat4& proj)
 {
     (void)proj; // capture uses its own fixed 90-degree cube-face projection, not the main camera's
+    // the scene's own skybox, if set, is what every ReflectiveMaterial
+    // samples instead (see draw_view's opaque loop) — skip the 6-face
+    // render entirely when it'd go unused
+    if (m_skybox) return;
     m_reflective_scan.clear();
     scene.collect(m_reflective_scan);
 
