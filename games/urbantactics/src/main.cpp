@@ -191,14 +191,22 @@ int main(int argc, char** argv)
     // playerPos/camera — no per-query rescaling. ──
     CollisionSystem worldCollision;
     {
+        // city.obj's vertices are already world-scale (bspx_to_obj.py was
+        // run with the 0.045 scale argument, and level->set_scale() below
+        // is deliberately NOT called for the same reason) — this used to
+        // multiply by kModelScale again for the old raw-scale city.h3d
+        // pipeline; left in after that switch, it silently shrank the
+        // WHOLE collision mesh to ~1/22nd size (a ~188-unit map collapsed
+        // to ~±4 units around the origin), so any bullet raycast at real
+        // world scale almost never intersected it — decals/sparks looked
+        // "broken" because hits essentially never registered at all.
         const std::vector<MeshVertex>& verts = levelMesh->vertices();
         const std::vector<u32>& indices = levelMesh->indices();
         std::vector<Triangle> tris;
         tris.reserve(indices.size() / 3);
         for (size_t i = 0; i + 2 < indices.size(); i += 3)
-            tris.emplace_back(verts[indices[i]].position * kModelScale,
-                              verts[indices[i + 1]].position * kModelScale,
-                              verts[indices[i + 2]].position * kModelScale);
+            tris.emplace_back(verts[indices[i]].position, verts[indices[i + 1]].position,
+                              verts[indices[i + 2]].position);
         worldCollision.addTriangles(tris);
         printf("world collision: %d triangles\n", worldCollision.triangleCount());
     }
