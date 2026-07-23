@@ -404,7 +404,7 @@ bool SceneRenderer::init()
     const gl::u8 bspNeutral[4] = {43, 43, 43, 255}; // ~1/6*255 — see m_bspNeutralLM's comment
     m_bspNeutralLM.Load2D(bspNeutral, 1, 1, gl::TextureFormat::RGBA8);
 
-    m_items.reserve(256);
+    m_materialGroups.reserve(32);
     m_ready = true;
     return true;
 }
@@ -1412,16 +1412,21 @@ void SceneRenderer::draw_view(Scene& scene, const RenderView& v)
     // cull against this view's own frustum
     Frustum frustum;
     frustum.build(v.view, v.proj);
-    m_items.clear();
     auto collectT0 = std::chrono::steady_clock::now();
-    scene.collect(m_items, &frustum, (m_octree_built && m_octree_enabled) ? &m_octree : nullptr);
+    // organized by material as it's collected, not a flat traversal-order
+    // list sorted afterward — see MaterialGroup in Scene.hpp
+    scene.collect_grouped(m_materialGroups, &frustum,
+                          (m_octree_built && m_octree_enabled) ? &m_octree : nullptr);
     auto collectT1 = std::chrono::steady_clock::now();
     m_lastCollectMs = std::chrono::duration<double, std::milli>(collectT1 - collectT0).count();
     m_bspInstances.clear();
     scene.collect_bsp(m_bspInstances);
     m_bspEntityInstances.clear();
     scene.collect_bsp_entities(m_bspEntityInstances);
-    m_last_items = (int)m_items.size() + (int)m_bspInstances.size() + (int)m_bspEntityInstances.size();
+    int itemCount = 0;
+    for (const MaterialGroup& g : m_materialGroups)
+        itemCount += (int)g.items.size();
+    m_last_items = itemCount + (int)m_bspInstances.size() + (int)m_bspEntityInstances.size();
 
     if (v.target)
     {
@@ -1487,15 +1492,16 @@ void SceneRenderer::draw_view(Scene& scene, const RenderView& v)
         }
     }
 
-    // group by (is a ReflectiveMaterial, material pointer) so state changes
-    // cluster instead of following scene-graph/octree traversal order —
-    // non-reflective items first (m_forward stays bound the whole time,
-    // matching today's behavior exactly), reflective ones last (one shader
-    // switch total, not one per item). See ReflectiveMaterial's doc
-    // comment for why the material's own TYPE — not a flag on the base
-    // Material, not a node type — decides the shader.
-    std::stable_sort(m_items.begin(), m_items.end(),
-                     [](const RenderItem& a, const RenderItem& b) {
+    // groups (not items) sorted by (is-a-ready-ReflectiveMaterial, material
+    // pointer) — a handful of groups, not every item, so non-reflective
+    // groups draw first (m_forward stays bound throughout, matching
+    // today's behavior exactly) and reflective ones last (one shader
+    // switch total for the whole pass, not one per group boundary). See
+    // ReflectiveMaterial's doc comment for why the material's own TYPE —
+    // not a flag on the base Material, not a node type — decides the
+    // shader.
+    std::stable_sort(m_materialGroups.begin(), m_materialGroups.end(),
+                     [](const MaterialGroup& a, const MaterialGroup& b) {
                          const ReflectiveMaterial* ra = a.material ? a.material->as<ReflectiveMaterial>() : nullptr;
                          const ReflectiveMaterial* rb = b.material ? b.material->as<ReflectiveMaterial>() : nullptr;
                          bool wa = ra && ra->env_gpu_ready;
@@ -1505,10 +1511,11 @@ void SceneRenderer::draw_view(Scene& scene, const RenderView& v)
                      });
 
     bool reflectiveBound = false;
-    Material* prevMat = nullptr;
-    for (const RenderItem& item : m_items)
+    for (const MaterialGroup& group : m_materialGroups)
     {
-        Material* mat = item.material;
+        if (group.items.empty()) continue;
+
+        Material* mat = group.material;
         ReflectiveMaterial* refl = mat ? mat->as<ReflectiveMaterial>() : nullptr;
         // prefer the scene's own shared skybox cubemap when one is set —
         // effectively free (already loaded for sky rendering) and matches
@@ -1533,53 +1540,53 @@ void SceneRenderer::draw_view(Scene& scene, const RenderView& v)
                 m_forward.Bind();
             }
             reflectiveBound = wantReflective;
-            prevMat = nullptr; // force a material rebind under the newly-bound shader
         }
 
+        // set every per-MATERIAL uniform/texture exactly once for the
+        // whole group — the point of grouping by material at collection
+        // time instead of re-checking "did the material change" per item
         if (wantReflective)
         {
-            if (mat != prevMat)
-            {
-                gl::Texture* env = m_skybox ? m_skybox : &refl->env_cubemap;
-                env->Bind(0);
-                gl::Texture* diffuse = refl->diffuse ? refl->diffuse : &m_white;
-                diffuse->Bind(1);
-                m_reflective.SetVec3(m_locRBaseColor, refl->base_color.x, refl->base_color.y,
-                                     refl->base_color.z);
-                m_reflective.SetFloat(m_locRReflectivity, refl->reflectivity);
-                gl::Renderer::SetCull(refl->double_sided ? gl::CullMode::NONE : gl::CullMode::BACK);
-                prevMat = mat;
-            }
-            m_reflective.SetMat4(m_locRModel, item.world.x);
+            gl::Texture* env = m_skybox ? m_skybox : &refl->env_cubemap;
+            env->Bind(0);
+            gl::Texture* diffuse = refl->diffuse ? refl->diffuse : &m_white;
+            diffuse->Bind(1);
+            m_reflective.SetVec3(m_locRBaseColor, refl->base_color.x, refl->base_color.y,
+                                 refl->base_color.z);
+            m_reflective.SetFloat(m_locRReflectivity, refl->reflectivity);
+            gl::Renderer::SetCull(refl->double_sided ? gl::CullMode::NONE : gl::CullMode::BACK);
         }
         else
         {
-            if (mat != prevMat)
-            {
-                Vec3 color = mat ? mat->base_color : Vec3(0.8f, 0.5f, 0.35f);
-                gl::Texture* diffuse = (mat && mat->diffuse) ? mat->diffuse : &m_white;
-                diffuse->Bind(0);
-                gl::Texture* detail = (mat && mat->detail) ? mat->detail : &m_gray;
-                detail->Bind(6);
-                m_forward.SetFloat("u_detailScale", mat ? mat->detail_scale : 1.f);
-                gl::Renderer::SetCull((mat && mat->double_sided) ? gl::CullMode::NONE : gl::CullMode::BACK);
-                m_forward.SetFloat(m_locUnlit, (mat && mat->unlit) ? 1.f : 0.f);
-                m_forward.SetVec2(m_locSpecular, mat ? mat->specular : 0.f, mat ? mat->shininess : 32.f);
-                m_forward.SetVec3(m_locColor, color.x, color.y, color.z);
-                prevMat = mat;
-            }
-            m_forward.SetMat4(m_locModel, item.world.x);
+            Vec3 color = mat ? mat->base_color : Vec3(0.8f, 0.5f, 0.35f);
+            gl::Texture* diffuse = (mat && mat->diffuse) ? mat->diffuse : &m_white;
+            diffuse->Bind(0);
+            gl::Texture* detail = (mat && mat->detail) ? mat->detail : &m_gray;
+            detail->Bind(6);
+            m_forward.SetFloat("u_detailScale", mat ? mat->detail_scale : 1.f);
+            gl::Renderer::SetCull((mat && mat->double_sided) ? gl::CullMode::NONE : gl::CullMode::BACK);
+            m_forward.SetFloat(m_locUnlit, (mat && mat->unlit) ? 1.f : 0.f);
+            m_forward.SetVec2(m_locSpecular, mat ? mat->specular : 0.f, mat ? mat->shininess : 32.f);
+            m_forward.SetVec3(m_locColor, color.x, color.y, color.z);
         }
-        item.vao->Bind();
-        gl::Renderer::DrawIndexed(gl::RenderPrimitive::TRIANGLES, item.index_count,
-                                  item.first_index);
+
+        for (const RenderItem& item : group.items)
+        {
+            if (wantReflective)
+                m_reflective.SetMat4(m_locRModel, item.world.x);
+            else
+                m_forward.SetMat4(m_locModel, item.world.x);
+            item.vao->Bind();
+            gl::Renderer::DrawIndexed(gl::RenderPrimitive::TRIANGLES, item.index_count,
+                                      item.first_index);
+        }
     }
 
     // ── BSP lightmapped pass ──
     if (!m_bspInstances.empty())
     {
         m_bsp.Bind();
-        prevMat = nullptr;
+        Material* prevMat = nullptr; // unrelated to the opaque loop above — BSP's own per-surface loop
         gl::Renderer::SetDepthTest(true);
         gl::Renderer::SetDepthWrite(true);
         gl::Renderer::SetBlend(false);

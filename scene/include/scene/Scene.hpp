@@ -2,6 +2,7 @@
 
 #include "scene/Math.hpp"
 #include "scene/Node.hpp"
+#include <unordered_map>
 #include <vector>
 
 namespace gl
@@ -24,6 +25,17 @@ struct RenderItem
     Mat4 world;
     const Mat4* skin_palette = nullptr; // bone matrices; null = static geometry
     u32 skin_count = 0;
+};
+
+// A scene organized BY material, not a flat traversal-order list sorted
+// afterward — see Scene::collect_grouped(). Every item in `items` shares
+// `material`, so a renderer decides shading (which shader, which
+// textures/uniforms) exactly once per group instead of re-checking per
+// item.
+struct MaterialGroup
+{
+    Material* material = nullptr;
+    std::vector<RenderItem> items;
 };
 
 class Scene
@@ -86,6 +98,15 @@ public:
     // Node tree — see SceneOctree.hpp. Falls back to the tree walk otherwise.
     void collect(std::vector<RenderItem>& out, const Frustum* frustum, const SceneOctree* octree);
 
+    // Same traversal/culling as collect() above, but items land directly in
+    // their material's own MaterialGroup as they're discovered — grouping
+    // is the collection's own output shape, not a sort pass a caller runs
+    // afterward. `out` is cleared first; groups (and their `items`) are
+    // reused/regrown across calls like collect()'s `out` already is.
+    void collect_grouped(std::vector<MaterialGroup>& out, const Frustum* frustum = nullptr);
+    void collect_grouped(std::vector<MaterialGroup>& out, const Frustum* frustum,
+                         const SceneOctree* octree);
+
     void collect_bsp(std::vector<class BspInstance*>& out);
     void collect_bsp_entities(std::vector<class BspEntityInstance*>& out);
 
@@ -94,6 +115,17 @@ private:
     void collect_instance(MeshInstance* mi, std::vector<RenderItem>& out, const Frustum* frustum);
     void collect_surface(MeshInstance* mi, u32 surfaceIndex, std::vector<RenderItem>& out);
     void collect_cameras_node(Node* node, std::vector<Camera3D*>& out);
+
+    // grouped-collection counterparts — same traversal/culling, different
+    // sink (a material's MaterialGroup instead of a flat vector); `index`
+    // maps Material* -> that material's slot in `out`, scratch for one
+    // collect_grouped() call
+    void collect_node_grouped(Node* node, std::vector<MaterialGroup>& out,
+                              std::unordered_map<Material*, size_t>& index, const Frustum* frustum);
+    void collect_instance_grouped(MeshInstance* mi, std::vector<MaterialGroup>& out,
+                                  std::unordered_map<Material*, size_t>& index, const Frustum* frustum);
+    void collect_surface_grouped(MeshInstance* mi, u32 surfaceIndex, std::vector<MaterialGroup>& out,
+                                 std::unordered_map<Material*, size_t>& index);
 
     Node* m_root;
     Camera3D* m_active_camera = nullptr;

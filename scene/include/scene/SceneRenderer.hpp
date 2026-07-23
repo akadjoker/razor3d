@@ -582,7 +582,7 @@ private:
     Vec3 m_clearColor = Vec3(0.5f, 0.65f, 0.8f);
     Vec3 m_lightDir = Vec3(0.5f, -1.0f, 0.3f);
     Vec3 m_ambientColor = Vec3(0.30f, 0.30f, 0.32f);
-    std::vector<RenderItem> m_items;  // reused across views
+    std::vector<MaterialGroup> m_materialGroups; // reused across views — see draw_view's opaque loop
     std::vector<WaterNode*> m_waters;   // reused across frames
     std::vector<MirrorNode*> m_mirrors; // reused across frames
     std::vector<RenderItem> m_reflective_scan; // scratch for capture_reflective_materials

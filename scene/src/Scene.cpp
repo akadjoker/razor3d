@@ -147,6 +147,101 @@ void Scene::collect_surface(MeshInstance* mi, u32 surfaceIndex, std::vector<Rend
     out.push_back(item);
 }
 
+// ── grouped collection: same traversal/culling as above, different sink —
+// see MaterialGroup's doc comment in Scene.hpp for why this exists instead
+// of sorting collect()'s flat output afterward ──
+
+void Scene::collect_grouped(std::vector<MaterialGroup>& out, const Frustum* frustum)
+{
+    out.clear();
+    std::unordered_map<Material*, size_t> index;
+    collect_node_grouped(m_root, out, index, frustum);
+}
+
+void Scene::collect_grouped(std::vector<MaterialGroup>& out, const Frustum* frustum,
+                            const SceneOctree* octree)
+{
+    out.clear();
+    std::unordered_map<Material*, size_t> index;
+
+    if (!frustum || !octree || octree->empty())
+    {
+        collect_node_grouped(m_root, out, index, frustum);
+        return;
+    }
+
+    std::vector<SceneOctreeEntry> candidates;
+    octree->queryFrustum(*frustum, candidates);
+    for (const SceneOctreeEntry& e : candidates)
+    {
+        if (!frustum->ContainsBox(e.worldBounds)) continue; // precise per-surface test
+        collect_surface_grouped(e.instance, e.surfaceIndex, out, index);
+    }
+}
+
+void Scene::collect_node_grouped(Node* node, std::vector<MaterialGroup>& out,
+                                 std::unordered_map<Material*, size_t>& index,
+                                 const Frustum* frustum)
+{
+    MeshInstance* mi = node->as<MeshInstance>();
+    if (mi) collect_instance_grouped(mi, out, index, frustum);
+
+    for (Node* child : node->get_children())
+        collect_node_grouped(child, out, index, frustum);
+}
+
+void Scene::collect_instance_grouped(MeshInstance* mi, std::vector<MaterialGroup>& out,
+                                     std::unordered_map<Material*, size_t>& index,
+                                     const Frustum* frustum)
+{
+    if (!mi->visible || !mi->get_mesh() || !mi->get_mesh()->is_uploaded()) return;
+
+    Mesh* mesh = mi->get_mesh();
+    const Mat4& world = mi->get_world_matrix();
+
+    for (u32 s = 0; s < (u32)mesh->surfaces().size(); ++s)
+    {
+        if (frustum)
+        {
+            BoundingBox worldBounds = BoundingBox::TransformBoundingBox(mesh->surfaces()[s].bounds, world);
+            if (!frustum->ContainsBox(worldBounds)) continue;
+        }
+        collect_surface_grouped(mi, s, out, index);
+    }
+}
+
+void Scene::collect_surface_grouped(MeshInstance* mi, u32 surfaceIndex, std::vector<MaterialGroup>& out,
+                                    std::unordered_map<Material*, size_t>& index)
+{
+    Mesh* mesh = mi->get_mesh();
+    const Surface& surf = mesh->surfaces()[surfaceIndex];
+    const std::vector<Material*>& mats = mi->get_materials();
+
+    RenderItem item;
+    item.vao = &mesh->vao();
+    item.first_index = surf.first_index;
+    item.index_count = surf.index_count;
+    if (surf.material_slot >= 0 && surf.material_slot < (int)mats.size())
+        item.material = mats[surf.material_slot];
+    else if (!mats.empty())
+        item.material = mats[0];
+    item.world = mi->get_world_matrix();
+
+    auto it = index.find(item.material);
+    size_t groupIdx;
+    if (it == index.end())
+    {
+        groupIdx = out.size();
+        out.push_back(MaterialGroup());
+        out.back().material = item.material;
+        index[item.material] = groupIdx;
+    }
+    else
+        groupIdx = it->second;
+
+    out[groupIdx].items.push_back(item);
+}
+
 static void collect_bsp_node(Node* node, std::vector<BspInstance*>& out)
 {
     BspInstance* bsp = node->as<BspInstance>();
