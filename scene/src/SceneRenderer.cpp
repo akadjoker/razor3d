@@ -1,8 +1,10 @@
+#include <algorithm>
 #include <chrono>
 #include "scene/SceneRenderer.hpp"
 #include "scene/Camera3D.hpp"
 #include "scene/LightNode.hpp"
 #include "scene/Material.hpp"
+#include "scene/ReflectiveMaterial.hpp"
 #include "scene/DecalSystemNode.hpp"
 #include "scene/GrassSystemNode.hpp"
 #include "scene/TreeSystemNode.hpp"
@@ -251,6 +253,18 @@ bool SceneRenderer::init()
     m_mirror.Bind();
     m_mirror.SetInt("u_reflection", 0);
 
+    if (!loadStage(m_reflective, gl::PipelineStage::VERTEX, kReflectiveVS) ||
+        !loadStage(m_reflective, gl::PipelineStage::FRAGMENT, kReflectiveFS) || !m_reflective.Link())
+        return false;
+    m_locRModel = m_reflective.GetLocation("u_model");
+    m_locRViewProj = m_reflective.GetLocation("u_viewProj");
+    m_locRCameraPos = m_reflective.GetLocation("u_cameraPos");
+    m_locRBaseColor = m_reflective.GetLocation("u_baseColor");
+    m_locRReflectivity = m_reflective.GetLocation("u_reflectivity");
+    m_reflective.Bind();
+    m_reflective.SetInt("u_envMap", 0);
+    m_reflective.SetInt("u_diffuse", 1);
+
     if (!m_debug.LoadFromString(gl::PipelineStage::VERTEX, gl::Renderer::QuadShaderSource()) ||
         !loadStage(m_debug, gl::PipelineStage::FRAGMENT, kDebugFS) || !m_debug.Link())
         return false;
@@ -400,6 +414,7 @@ void SceneRenderer::release()
     m_forward.Release();
     m_water.Release();
     m_mirror.Release();
+    m_reflective.Release();
     m_oceanShader.Release();
     m_sky.Release();
     m_skyboxShader.Release();
@@ -1472,25 +1487,80 @@ void SceneRenderer::draw_view(Scene& scene, const RenderView& v)
         }
     }
 
-    const Material* prevMat = nullptr;
+    // group by (is a ReflectiveMaterial, material pointer) so state changes
+    // cluster instead of following scene-graph/octree traversal order —
+    // non-reflective items first (m_forward stays bound the whole time,
+    // matching today's behavior exactly), reflective ones last (one shader
+    // switch total, not one per item). See ReflectiveMaterial's doc
+    // comment for why the material's own TYPE — not a flag on the base
+    // Material, not a node type — decides the shader.
+    std::stable_sort(m_items.begin(), m_items.end(),
+                     [](const RenderItem& a, const RenderItem& b) {
+                         const ReflectiveMaterial* ra = a.material ? a.material->as<ReflectiveMaterial>() : nullptr;
+                         const ReflectiveMaterial* rb = b.material ? b.material->as<ReflectiveMaterial>() : nullptr;
+                         bool wa = ra && ra->env_gpu_ready;
+                         bool wb = rb && rb->env_gpu_ready;
+                         if (wa != wb) return wa < wb;
+                         return a.material < b.material;
+                     });
+
+    bool reflectiveBound = false;
+    Material* prevMat = nullptr;
     for (const RenderItem& item : m_items)
     {
-        const Material* mat = item.material;
-        if (mat != prevMat)
+        Material* mat = item.material;
+        ReflectiveMaterial* refl = mat ? mat->as<ReflectiveMaterial>() : nullptr;
+        bool wantReflective = refl && refl->env_gpu_ready;
+
+        if (wantReflective != reflectiveBound)
         {
-            Vec3 color = mat ? mat->base_color : Vec3(0.8f, 0.5f, 0.35f);
-            gl::Texture* diffuse = (mat && mat->diffuse) ? mat->diffuse : &m_white;
-            diffuse->Bind(0);
-            gl::Texture* detail = (mat && mat->detail) ? mat->detail : &m_gray;
-            detail->Bind(6);
-            m_forward.SetFloat("u_detailScale", mat ? mat->detail_scale : 1.f);
-            gl::Renderer::SetCull((mat && mat->double_sided) ? gl::CullMode::NONE : gl::CullMode::BACK);
-            m_forward.SetFloat(m_locUnlit, (mat && mat->unlit) ? 1.f : 0.f);
-            m_forward.SetVec2(m_locSpecular, mat ? mat->specular : 0.f, mat ? mat->shininess : 32.f);
-            m_forward.SetVec3(m_locColor, color.x, color.y, color.z);
-            prevMat = mat;
+            if (wantReflective)
+            {
+                m_reflective.Bind();
+                m_reflective.SetMat4(m_locRViewProj, vp.x);
+                m_reflective.SetVec3(m_locRCameraPos, v.cam_pos.x, v.cam_pos.y, v.cam_pos.z);
+            }
+            else
+            {
+                m_forward.Bind();
+            }
+            reflectiveBound = wantReflective;
+            prevMat = nullptr; // force a material rebind under the newly-bound shader
         }
-        m_forward.SetMat4(m_locModel, item.world.x);
+
+        if (wantReflective)
+        {
+            if (mat != prevMat)
+            {
+                refl->env_cubemap.Bind(0);
+                gl::Texture* diffuse = refl->diffuse ? refl->diffuse : &m_white;
+                diffuse->Bind(1);
+                m_reflective.SetVec3(m_locRBaseColor, refl->base_color.x, refl->base_color.y,
+                                     refl->base_color.z);
+                m_reflective.SetFloat(m_locRReflectivity, refl->reflectivity);
+                gl::Renderer::SetCull(refl->double_sided ? gl::CullMode::NONE : gl::CullMode::BACK);
+                prevMat = mat;
+            }
+            m_reflective.SetMat4(m_locRModel, item.world.x);
+        }
+        else
+        {
+            if (mat != prevMat)
+            {
+                Vec3 color = mat ? mat->base_color : Vec3(0.8f, 0.5f, 0.35f);
+                gl::Texture* diffuse = (mat && mat->diffuse) ? mat->diffuse : &m_white;
+                diffuse->Bind(0);
+                gl::Texture* detail = (mat && mat->detail) ? mat->detail : &m_gray;
+                detail->Bind(6);
+                m_forward.SetFloat("u_detailScale", mat ? mat->detail_scale : 1.f);
+                gl::Renderer::SetCull((mat && mat->double_sided) ? gl::CullMode::NONE : gl::CullMode::BACK);
+                m_forward.SetFloat(m_locUnlit, (mat && mat->unlit) ? 1.f : 0.f);
+                m_forward.SetVec2(m_locSpecular, mat ? mat->specular : 0.f, mat ? mat->shininess : 32.f);
+                m_forward.SetVec3(m_locColor, color.x, color.y, color.z);
+                prevMat = mat;
+            }
+            m_forward.SetMat4(m_locModel, item.world.x);
+        }
         item.vao->Bind();
         gl::Renderer::DrawIndexed(gl::RenderPrimitive::TRIANGLES, item.index_count,
                                   item.first_index);
@@ -1519,7 +1589,7 @@ void SceneRenderer::draw_view(Scene& scene, const RenderView& v)
             for (u32 s = 0; s < (u32)mesh->surfaces().size(); ++s)
             {
                 const Surface& surf = mesh->surfaces()[s];
-                const Material* mat = (surf.material_slot >= 0 && surf.material_slot < (int)mats.size())
+                Material* mat = (surf.material_slot >= 0 && surf.material_slot < (int)mats.size())
                                           ? mats[surf.material_slot]
                                           : (!mats.empty() ? mats[0] : nullptr);
                 if (mat && mat->blend) continue;
@@ -1570,7 +1640,7 @@ void SceneRenderer::draw_view(Scene& scene, const RenderView& v)
             for (u32 s = 0; s < (u32)mesh->surfaces().size(); ++s)
             {
                 const Surface& surf = mesh->surfaces()[s];
-                const Material* mat = (surf.material_slot >= 0 && surf.material_slot < (int)mats.size())
+                Material* mat = (surf.material_slot >= 0 && surf.material_slot < (int)mats.size())
                                           ? mats[surf.material_slot]
                                           : (!mats.empty() ? mats[0] : nullptr);
                 if (!mat || !mat->blend) continue;
@@ -1765,6 +1835,62 @@ void SceneRenderer::draw_mirror_surfaces(const Mat4& view, const Mat4& proj, con
     }
 }
 
+// lazily builds a ReflectiveMaterial's own capture cubemap the first time
+// it's seen — GL calls live here, not in the Material classes, matching
+// Material's "never touches GL itself" contract (it only stores handles)
+static void ensureMaterialEnvGpu(ReflectiveMaterial& mat)
+{
+    if (mat.env_gpu_ready) return;
+    mat.env_cubemap.LoadCube(nullptr, mat.env_face_size, gl::TextureFormat::RGBA8);
+    mat.env_depth.Allocate(mat.env_face_size, mat.env_face_size, gl::TextureFormat::DEPTH24);
+    mat.env_fbo.AttachRenderBuffer(mat.env_depth, gl::Attachment::DEPTH);
+    mat.env_gpu_ready = true;
+}
+
+void SceneRenderer::capture_reflective_materials(Scene& scene, const Mat4& proj)
+{
+    (void)proj; // capture uses its own fixed 90-degree cube-face projection, not the main camera's
+    m_reflective_scan.clear();
+    scene.collect(m_reflective_scan);
+
+    // one shared environment probe per distinct ReflectiveMaterial, at the
+    // world position of whichever item using it is found first — see
+    // ReflectiveMaterial's doc comment for why this is per-material, not
+    // per-instance
+    static const Vec3 kFaceDir[6] = {Vec3(1, 0, 0),  Vec3(-1, 0, 0), Vec3(0, 1, 0),
+                                     Vec3(0, -1, 0), Vec3(0, 0, 1),  Vec3(0, 0, -1)};
+    static const Vec3 kFaceUp[6] = {Vec3(0, -1, 0), Vec3(0, -1, 0), Vec3(0, 0, 1),
+                                    Vec3(0, 0, -1), Vec3(0, -1, 0), Vec3(0, -1, 0)};
+
+    std::vector<ReflectiveMaterial*> seen;
+    for (const RenderItem& item : m_reflective_scan)
+    {
+        ReflectiveMaterial* mat = item.material ? item.material->as<ReflectiveMaterial>() : nullptr;
+        if (!mat) continue;
+        if (std::find(seen.begin(), seen.end(), mat) != seen.end()) continue;
+        seen.push_back(mat);
+
+        ensureMaterialEnvGpu(*mat);
+        Vec3 capturePos(item.world.c[3][0], item.world.c[3][1], item.world.c[3][2]);
+        Mat4 faceProj = Mat4::Perspective(90.0, 1.0, 0.1, m_shadow_distance > 0.f ? (double)m_shadow_distance : 200.0);
+
+        for (int face = 0; face < 6; ++face)
+        {
+            mat->env_fbo.AttachCubeFace(mat->env_cubemap, gl::Attachment::COLOR0, (gl::u32)face);
+            mat->env_fbo.SetDrawBuffers();
+
+            RenderView faceView;
+            faceView.view = Mat4::LookAt(capturePos, capturePos + kFaceDir[face], kFaceUp[face]);
+            faceView.proj = faceProj;
+            faceView.target = &mat->env_fbo;
+            faceView.w = mat->env_face_size;
+            faceView.h = mat->env_face_size;
+            faceView.cam_pos = capturePos;
+            draw_view(scene, faceView);
+        }
+    }
+}
+
 void SceneRenderer::build_spatial_index(Scene& scene)
 {
     m_octree.build(&scene.root());
@@ -1955,6 +2081,11 @@ void SceneRenderer::render(Scene& scene, int viewport_w, int viewport_h)
         refl.cam_pos = reflCamPos;
         draw_view(scene, refl);
     }
+
+    // ── reflective materials: capture each one's own environment cubemap
+    // before the main view uses it (material-driven, not a dedicated node
+    // — see Material::reflective in Material.hpp) ──
+    capture_reflective_materials(scene, proj);
 
     // ── main view (into the HDR target when post-processing is on) ──
     bool post = m_post_enabled && ensure_post_targets(viewport_w, viewport_h);

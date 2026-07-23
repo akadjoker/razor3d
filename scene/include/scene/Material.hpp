@@ -8,15 +8,40 @@ namespace gl
 class Texture;
 }
 
+// Which concrete Material subclass this is — a lightweight substitute for
+// RTTI/dynamic_cast, same "type tag + as<T>()" idiom Node already uses
+// (see Node::is_a/as<T>() in Node.hpp) rather than pulling in full
+// polymorphic dispatch for what's still fundamentally a plain data bag.
+enum class MaterialKind
+{
+    Basic,
+    Reflective,
+};
+
 // Surface appearance for the built-in forward pass. Plain data: the
 // SceneRenderer reads it and sets the shader state — a Material never
 // touches GL itself. Pointers are non-owning (textures usually come from
 // the AssetManager).
+//
+// Distinct shading behaviors are distinct SUBCLASSES (see
+// ReflectiveMaterial.hpp), each constructed explicitly and carrying only
+// the extra data/GPU resources its own behavior needs — matching three.js
+// (`new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({envMap...}))`
+// picks the material's class at construction) rather than one universal
+// class every material pays for regardless of what it uses.
 class Material
 {
 public:
     Material() = default;
     explicit Material(const Vec3& color) : base_color(color) {}
+    virtual ~Material() = default; // subclasses own real GPU resources — see ReflectiveMaterial
+
+    MaterialKind kind = MaterialKind::Basic;
+    template <typename T> T* as() { return kind == T::Kind ? static_cast<T*>(this) : nullptr; }
+    template <typename T> const T* as() const
+    {
+        return kind == T::Kind ? static_cast<const T*>(this) : nullptr;
+    }
 
     Vec3 base_color = Vec3(1.f, 1.f, 1.f); // multiplied with the diffuse map
     gl::Texture* diffuse = nullptr;        // null = plain base_color

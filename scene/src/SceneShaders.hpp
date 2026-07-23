@@ -685,6 +685,52 @@ void main()
 }
 )";
 
+// ── reflective mesh: samples a live per-instance environment cubemap
+// (ReflectiveMeshInstance — 6 faces of the scene captured around the
+// object's own position each frame, see SceneRenderer::draw_reflective)
+// instead of a flat mirror's single planar reflection texture, since a
+// curved surface's reflection vector varies per-fragment with its own
+// normal, not just the view angle. Same attribute layout as kFwdVS. ──
+static const char* kReflectiveVS = R"(
+layout(location = 0) in vec3 a_position;
+layout(location = 1) in vec3 a_normal;
+layout(location = 3) in vec2 a_uv;
+uniform mat4 u_model;
+uniform mat4 u_viewProj;
+out vec3 v_normal;
+out vec3 v_worldPos;
+out vec2 v_uv;
+void main()
+{
+    vec4 worldPos = u_model * vec4(a_position, 1.0);
+    v_worldPos = worldPos.xyz;
+    v_normal = normalize(mat3(u_model) * a_normal);
+    v_uv = a_uv;
+    gl_Position = u_viewProj * worldPos;
+}
+)";
+
+static const char* kReflectiveFS = R"(
+in vec3 v_normal;
+in vec3 v_worldPos;
+in vec2 v_uv;
+out vec4 OutColor;
+uniform samplerCube u_envMap;
+uniform sampler2D u_diffuse;
+uniform vec3 u_baseColor;
+uniform vec3 u_cameraPos;
+uniform float u_reflectivity; // 0 = plain albedo, 1 = pure mirror-chrome
+
+void main()
+{
+    vec3 albedo = texture(u_diffuse, v_uv).rgb * u_baseColor;
+    vec3 n = normalize(v_normal);
+    vec3 viewDir = normalize(v_worldPos - u_cameraPos);
+    vec3 refl = texture(u_envMap, reflect(viewDir, n)).rgb;
+    OutColor = vec4(mix(albedo, refl, u_reflectivity), 1.0);
+}
+)";
+
 // ── tonemap: HDR buffer -> screen. Filmic curve normalized at a white
 // point of 11.2; highlights roll off smoothly instead of clipping. No
 // gamma term: the lighting above is authored in display space. ──

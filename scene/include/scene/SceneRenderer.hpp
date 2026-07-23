@@ -303,6 +303,12 @@ private:
     void draw_shadow_map_debug(int viewport_w, int viewport_h);
     static void collect_water(Node* node, std::vector<WaterNode*>& out);
     static void collect_mirrors(Node* node, std::vector<MirrorNode*>& out);
+    // captures each reflective Material's own environment cubemap once per
+    // frame (see draw_view's opaque loop for where it's sampled) — driven
+    // by which MATERIALS are in use this frame, not a dedicated node type:
+    // any existing MeshInstance becomes reflective just by having one of
+    // these materials assigned.
+    void capture_reflective_materials(Scene& scene, const Mat4& proj);
     void draw_particles(const Mat4& viewProj);
     static void collect_particles(Node* node, std::vector<ParticleSystemNode*>& out);
     static void collect_decals(Node* node, std::vector<DecalSystemNode*>& out);
@@ -412,6 +418,14 @@ private:
     gl::i32 m_locMTint = -1;
     gl::i32 m_locMReflectivity = -1;
     gl::i32 m_locMNormal = -1;
+
+    // reflective mesh pass (live per-instance environment cubemap)
+    gl::Shader m_reflective;
+    gl::i32 m_locRModel = -1;
+    gl::i32 m_locRViewProj = -1;
+    gl::i32 m_locRCameraPos = -1;
+    gl::i32 m_locRBaseColor = -1;
+    gl::i32 m_locRReflectivity = -1;
 
     // debug overlay (positioned quads showing the extra views' textures)
     gl::Shader m_debug;
@@ -571,6 +585,7 @@ private:
     std::vector<RenderItem> m_items;  // reused across views
     std::vector<WaterNode*> m_waters;   // reused across frames
     std::vector<MirrorNode*> m_mirrors; // reused across frames
+    std::vector<RenderItem> m_reflective_scan; // scratch for capture_reflective_materials
     int m_last_items = 0;
     double m_lastCollectMs = 0.0;
     gl::RenderStats m_frameStats;

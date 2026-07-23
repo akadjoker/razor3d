@@ -49,6 +49,19 @@ public:
     Mesh* create_mesh();
     Material* create_material();
     Material* create_material(float r, float g, float b);
+    // Adopts an already-constructed Material SUBCLASS (e.g. `new
+    // ReflectiveMaterial(...)`, matching three.js's "pick the material
+    // class at construction" pattern — create_material() above only ever
+    // makes a plain base Material) into the scene's cleanup list; returns
+    // the same pointer for a fluent `scene.own_material(new
+    // ReflectiveMaterial(...))` call. Material's virtual destructor makes
+    // deleting it correctly through the base Material* this is stored as
+    // safe.
+    template <typename T> T* own_material(T* m)
+    {
+        m_materials.push_back(m);
+        return m;
+    }
     void release_gpu();
 
     // ── cameras ──

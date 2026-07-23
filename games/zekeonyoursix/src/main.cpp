@@ -22,6 +22,7 @@
 #include <scene/Camera3D.hpp>
 #include <scene/Filesystem.hpp>
 #include <scene/Material.hpp>
+#include <scene/ReflectiveMaterial.hpp>
 #include <scene/Mesh.hpp>
 #include <scene/MeshInstance.hpp>
 #include <scene/ParticleSystemNode.hpp>
@@ -126,9 +127,26 @@ int main(int argc, char** argv)
         m->specular = 0.4f;
         m->shininess = 64.f;
     }
+    // material-driven env reflection experiment (branch
+    // experiment/material-driven-renderer): ReflectiveMaterial is its own
+    // subclass (see scene/ReflectiveMaterial.hpp), so making the ship
+    // reflective means building one per loaded material slot — copying
+    // over what load_3ds_mesh already set up — and handing the ship THOSE
+    // instead, not flipping a flag on the plain Materials the mesh itself
+    // owns.
+    std::vector<Material*> shipReflectiveMats;
+    for (Material* src : shipMats)
+    {
+        ReflectiveMaterial* rm = scene.own_material(new ReflectiveMaterial(src->base_color));
+        rm->diffuse = src->diffuse;
+        rm->specular = src->specular;
+        rm->shininess = src->shininess;
+        rm->reflectivity = 0.25f;
+        shipReflectiveMats.push_back(rm);
+    }
     MeshInstance* ship = scene.root().create_child<MeshInstance>("zero");
     ship->set_mesh(shipMesh);
-    ship->set_materials(shipMats);
+    ship->set_materials(shipReflectiveMats);
     // scale so the model's own bounds come out to roughly an 8-unit
     // wingspan regardless of the .3ds file's native units
     Vec3 shipBounds = shipMesh->bounds().max - shipMesh->bounds().min;
@@ -139,6 +157,22 @@ int main(int argc, char** argv)
     const Quaternion meshForwardFix = Quaternion::FromAxisAngle(Vec3(0.f, 1.f, 0.f), 3.14159265f);
     printf("zero.3ds bounds: %.2f x %.2f x %.2f, scale %.4f\n", shipBounds.x, shipBounds.y, shipBounds.z,
           shipScale);
+
+    // ── proof that reflection is material-driven, not tied to the ship's
+    // node/mesh: a completely separate MeshInstance (its own mesh, its own
+    // ReflectiveMaterial), sitting in the same RenderItem list as the ship
+    // and everything else — the sort step in draw_view groups by
+    // Material*, so this and the ship end up adjacent in draw order
+    // despite being unrelated nodes/meshes, while the terrain (a
+    // different code path entirely — draw_paged_terrain, never touches
+    // ReflectiveMaterial) is unaffected either way ──
+    Mesh* chromeMesh = assets.createSphere("chrome_orb", 2.f, 16, 24);
+    ReflectiveMaterial* chromeMat = scene.own_material(new ReflectiveMaterial(Vec3(0.2f, 0.2f, 0.25f)));
+    chromeMat->reflectivity = 0.8f;
+    MeshInstance* chromeOrb = scene.root().create_child<MeshInstance>("chrome_orb");
+    chromeOrb->set_mesh(chromeMesh);
+    chromeOrb->set_material(chromeMat);
+    chromeOrb->set_position(15.f, 60.f, -20.f);
 
     // ── engine exhaust smoke trail — one emitter at the tail, continuous
     // rate tied to throttle (see the main loop) ──
