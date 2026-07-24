@@ -1,9 +1,9 @@
 # razor3d
 
 A node-based 3D game engine in C++11, built on a hand-written OpenGL
-backend. Scene graph, mesh/material system, skeletal and morph animation,
-terrain, CSG/volume meshing, behaviors, BSP levels, A\* pathfinding. No
-exceptions, no smart pointers — raw pointers, explicit deletes.
+backend (`core/`). Scene graph, mesh/material system, skeletal and morph
+animation, terrain, CSG/volume meshing, behaviors, BSP levels, A\*
+pathfinding.
 
 ```cpp
 #include <scene/Scene.hpp>
