@@ -427,6 +427,26 @@ private:
     gl::i32 m_locRBaseColor = -1;
     gl::i32 m_locRReflectivity = -1;
 
+    // PBR pass (metallic/roughness, normal-mapped, sun + CSM shadows only —
+    // see PBRMaterial.hpp)
+    gl::Shader m_pbr;
+    gl::i32 m_locPbrModel = -1;
+    gl::i32 m_locPbrViewProj = -1;
+    gl::i32 m_locPbrView = -1;
+    gl::i32 m_locPbrCameraPos = -1;
+    gl::i32 m_locPbrLightDir = -1;
+    gl::i32 m_locPbrAmbient = -1;
+    gl::i32 m_locPbrBaseColor = -1;
+    gl::i32 m_locPbrMetallic = -1;
+    gl::i32 m_locPbrRoughness = -1;
+    gl::i32 m_locPbrClipPlane = -1;
+    // shadow uniforms — mirror m_forward's own (m_locCascadeMat0 etc.)
+    gl::i32 m_locPbrCascadeCount = -1;
+    gl::i32 m_locPbrShadowSize = -1;
+    gl::i32 m_locPbrShadowNormalBias = -1;
+    gl::i32 m_locPbrCascadeMat0 = -1;
+    gl::i32 m_locPbrSplits0 = -1;
+
     // debug overlay (positioned quads showing the extra views' textures)
     gl::Shader m_debug;
     gl::i32 m_locDRect = -1;
@@ -561,6 +581,7 @@ private:
 
     gl::Texture m_white;    // 1x1 fallback so u_diffuse always samples something
     gl::Texture m_gray;     // 1x1 neutral detail map (forward shader's convention)
+    gl::Texture m_flatNormal; // 1x1 (0.5,0.5,1.0) — PBRMaterial's fallback normal map
     // BSP shader's own lightmap convention is `albedo * lm * 6.0` (kBSP_FS)
     // — a different multiply than the forward shader's, so m_gray's 0.5
     // isn't neutral here (would still blow out 3x). Surfaces with no real

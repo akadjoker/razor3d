@@ -16,6 +16,7 @@ enum class MaterialKind
 {
     Basic,
     Reflective,
+    PBR,
 };
 
 // Surface appearance for the built-in forward pass. Plain data: the

@@ -226,7 +226,16 @@ bool MeshLoader::load(const char* path, Mesh& out, std::vector<MaterialDesc>* ma
         out.add_surface(s.first_index, s.index_count, s.material_slot, s.bounds);
     out.compute_tangents();
 
-    if (!descs.empty()) buildMaterials(path, descs, out);
+    // Only build+texture Mesh's own owned materials when the caller ISN'T
+    // about to build its own from `descs` (see buildMaterials's doc
+    // comment: it's the convenience path for callers with no per-app
+    // material loop). Every current `materials`-passing caller
+    // (sponza/pbr_sponza/powerplant/fresnel/meshes demos) already discards
+    // Mesh's owned materials and builds its own with its own texture-path
+    // convention (e.g. sponza's "textures/" subfolder, which dirOf(path)
+    // here doesn't know about) — running buildMaterials for them was pure
+    // wasted texture-load attempts plus spurious "not found" warnings.
+    if (!descs.empty() && !materials) buildMaterials(path, descs, out);
     if (materials) *materials = descs;
 
     gl::Log::Info("MeshLoader: '%s' — %d surfaces, %u verts, %u indices, %zu materials", path,

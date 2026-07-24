@@ -2,7 +2,7 @@
 # tools/bspx_to_h3d.py) + a genuine Q3 player model, built the same way
 # hoverjet/zekeonyoursix are: own src/ and assets/, against the scene
 # library, reusing demos/'s DemoApp/gif recorder.
-add_executable(urbantactics src/main.cpp)
+add_executable(urbantactics src/main.cpp src/audio.cpp src/micropather.cpp)
 target_include_directories(urbantactics PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
     ${CMAKE_SOURCE_DIR}/demos

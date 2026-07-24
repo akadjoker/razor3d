@@ -492,6 +492,245 @@ void main()
 }
 )";
 
+// ── PBR (metallic/roughness) forward shader: normal-mapped Cook-Torrance
+// direct lighting against the sun, reusing kFwdFS's own CSM shadow code
+// verbatim (copied, not shared — a separate shader program can't #include
+// another one's GLSL). Sun-only: no point/spot lights in this pass, see
+// PBRMaterial.hpp's doc comment. ──
+static const char* kPbrVS = R"(
+layout(location = 0) in vec3 a_position;
+layout(location = 1) in vec3 a_normal;
+layout(location = 2) in vec4 a_tangent;
+layout(location = 3) in vec2 a_uv;
+uniform mat4 u_model;
+uniform mat4 u_viewProj;
+uniform mat4 u_view;
+uniform vec4 u_clipPlane;
+out vec3 v_normal;
+out vec3 v_normalView; // SSAO G-buffer (COLOR1), same convention as kFwdVS
+out vec3 v_tangent;
+out float v_tangentSign; // a_tangent.w, handedness for B = cross(N,T) * sign
+out vec2 v_uv;
+out vec3 v_worldPos;
+out float v_viewDepth;
+CLIP_VARYING
+void main()
+{
+    vec4 worldPos = u_model * vec4(a_position, 1.0);
+    v_worldPos = worldPos.xyz;
+    v_normal = normalize(mat3(u_model) * a_normal);
+    v_normalView = normalize(mat3(u_view) * v_normal);
+    v_tangent = normalize(mat3(u_model) * a_tangent.xyz);
+    v_tangentSign = a_tangent.w;
+    v_uv = a_uv;
+    v_viewDepth = -(u_view * worldPos).z;
+    CLIP_SETUP(dot(worldPos, u_clipPlane));
+    gl_Position = u_viewProj * worldPos;
+}
+)";
+
+static const char* kPbrFS = R"(
+in vec3 v_normal;
+in vec3 v_normalView;
+in vec3 v_tangent;
+in float v_tangentSign;
+in vec2 v_uv;
+in vec3 v_worldPos;
+in float v_viewDepth;
+layout(location = 0) out vec4 OutColor;
+layout(location = 1) out vec4 OutNormal;
+
+uniform vec3 u_baseColor;
+uniform sampler2D u_albedo;
+uniform sampler2D u_normalMap; // tangent-space, flat (0.5,0.5,1) when unbound
+uniform float u_metallic;
+uniform float u_roughness;
+uniform vec3 u_lightDir;
+uniform vec3 u_ambient;
+uniform vec3 u_cameraPos;
+uniform vec4 u_clipPlane;
+
+// ── CSM shadows — copied verbatim from kFwdFS, see its comment for the
+// bias/cascade-blend rationale; kept identical so this demo's shadows
+// match the Blinn-Phong Sponza demo's exactly ──
+uniform sampler2DArray u_shadowMap;
+uniform mat4 u_lightViewProj[4];
+uniform float u_splits[4];
+uniform int u_cascadeCount;
+uniform vec2 u_shadowMapSize;
+uniform float u_shadowNormalBias;
+CLIP_VARYING
+
+const vec2 kPoisson[16] = vec2[](
+    vec2(-0.94201624, -0.39906216), vec2(0.94558609, -0.76890725),
+    vec2(-0.094184101, -0.92938870), vec2(0.34495938, 0.29387760),
+    vec2(-0.91588581, 0.45771432), vec2(-0.81544232, -0.87912464),
+    vec2(-0.38277543, 0.27676845), vec2(0.97484398, 0.75648379),
+    vec2(0.44323325, -0.97511554), vec2(0.53742981, -0.47373420),
+    vec2(-0.26496911, -0.41893023), vec2(0.79197514, 0.19090188),
+    vec2(-0.24188840, 0.99706507), vec2(-0.81409955, 0.91437590),
+    vec2(0.19984126, 0.78641367), vec2(0.14383161, -0.14100790));
+
+float shadowSample(int layer, vec2 uv)
+{
+    if (uv.x < 0.0 || uv.x > 1.0 || uv.y < 0.0 || uv.y > 1.0) return 1.0;
+    return texture(u_shadowMap, vec3(uv, float(layer))).r;
+}
+
+float shadowBias(int layer, float baseBias, float slopeBias)
+{
+    float ndl = max(dot(normalize(v_normal), normalize(-u_lightDir)), 0.0);
+    return (baseBias + slopeBias * (1.0 - ndl)) * (1.0 + float(layer) * 0.2);
+}
+
+float shadowPoisson(int layer, vec3 p)
+{
+    float bias = shadowBias(layer, 0.0005, 0.0006);
+    vec2 texel = 1.0 / u_shadowMapSize;
+    float occ = 0.0;
+    for (int i = 0; i < 16; ++i)
+    {
+        float d = shadowSample(layer, p.xy + kPoisson[i] * texel * 1.4);
+        occ += (p.z - bias) > d ? 1.0 : 0.0;
+    }
+    return occ / 16.0;
+}
+
+float shadowGrid(int layer, vec3 p)
+{
+    float bias = shadowBias(layer, 0.0008, 0.0006);
+    vec2 texel = 1.0 / u_shadowMapSize;
+    float occ = 0.0;
+    for (int x = -2; x <= 2; ++x)
+        for (int y = -2; y <= 2; ++y)
+            occ += (p.z - bias) > shadowSample(layer, p.xy + vec2(x, y) * texel) ? 1.0 : 0.0;
+    return occ / 25.0;
+}
+
+float shadowOcclusion(int layer, out bool clipped)
+{
+    vec3 offsetPos = v_worldPos + normalize(v_normal) * (u_shadowNormalBias * (1.0 + float(layer)));
+    vec4 lp = u_lightViewProj[layer] * vec4(offsetPos, 1.0);
+    vec3 p = lp.xyz / lp.w * 0.5 + 0.5;
+
+    if (p.z < 0.0 || p.z > 1.0 || p.x < 0.0 || p.x > 1.0 || p.y < 0.0 || p.y > 1.0)
+    {
+        clipped = true;
+        return 0.0;
+    }
+    clipped = false;
+
+    if (layer <= 1) return shadowPoisson(layer, p);
+    return shadowGrid(layer, p);
+}
+
+// ── Cook-Torrance direct lighting (GGX distribution, Smith geometry,
+// Schlick fresnel) — metallic/roughness workflow ──
+float DistributionGGX(vec3 N, vec3 H, float roughness)
+{
+    float a = roughness * roughness;
+    float a2 = a * a;
+    float NdotH = max(dot(N, H), 0.0);
+    float NdotH2 = NdotH * NdotH;
+    float denom = (NdotH2 * (a2 - 1.0) + 1.0);
+    return a2 / (3.14159265 * denom * denom + 1e-5);
+}
+
+float GeometrySchlickGGX(float NdotV, float roughness)
+{
+    float r = roughness + 1.0;
+    float k = (r * r) / 8.0;
+    return NdotV / (NdotV * (1.0 - k) + k);
+}
+
+float GeometrySmith(float NdotV, float NdotL, float roughness)
+{
+    return GeometrySchlickGGX(NdotV, roughness) * GeometrySchlickGGX(NdotL, roughness);
+}
+
+vec3 FresnelSchlick(float cosTheta, vec3 F0)
+{
+    return F0 + (1.0 - F0) * pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
+}
+
+void main()
+{
+    CLIP_APPLY;
+
+    vec4 albedoTex = texture(u_albedo, v_uv);
+    vec3 albedo = albedoTex.rgb * u_baseColor;
+
+    vec3 N = normalize(v_normal);
+    vec3 T = normalize(v_tangent - N * dot(N, v_tangent)); // re-orthogonalize (Gram-Schmidt)
+    vec3 B = cross(N, T) * v_tangentSign;
+    mat3 TBN = mat3(T, B, N);
+    vec3 nmap = texture(u_normalMap, v_uv).xyz * 2.0 - 1.0;
+    N = normalize(TBN * nmap);
+
+    int layer = 0;
+    float occlusion = 0.0;
+    if (u_cascadeCount > 0)
+    {
+        layer = u_cascadeCount - 1;
+        for (int i = 0; i < u_cascadeCount; ++i)
+        {
+            if (v_viewDepth < u_splits[i])
+            {
+                layer = i;
+                break;
+            }
+        }
+
+        bool clipped0;
+        float shadow0 = shadowOcclusion(layer, clipped0);
+
+        if (layer < u_cascadeCount - 1)
+        {
+            float cascadeNear = (layer == 0) ? 0.0 : u_splits[layer - 1];
+            float cascadeFar = u_splits[layer];
+            float blendStart = mix(cascadeNear, cascadeFar, 0.85);
+            float blend = smoothstep(blendStart, cascadeFar, v_viewDepth);
+
+            if (blend > 0.001)
+            {
+                bool clipped1;
+                float shadow1 = shadowOcclusion(layer + 1, clipped1);
+                occlusion = mix(shadow0, shadow1, blend);
+            }
+            else
+                occlusion = shadow0;
+        }
+        else
+            occlusion = shadow0;
+    }
+    float shadowFactor = 1.0 - occlusion;
+
+    vec3 V = normalize(u_cameraPos - v_worldPos);
+    vec3 L = normalize(-u_lightDir);
+    vec3 H = normalize(V + L);
+
+    float NdotV = max(dot(N, V), 0.0001);
+    float NdotL = max(dot(N, L), 0.0);
+
+    vec3 F0 = mix(vec3(0.04), albedo, u_metallic);
+    float NDF = DistributionGGX(N, H, u_roughness);
+    float G = GeometrySmith(NdotV, NdotL, u_roughness);
+    vec3 F = FresnelSchlick(max(dot(H, V), 0.0), F0);
+
+    vec3 numerator = NDF * G * F;
+    float denom = 4.0 * NdotV * NdotL + 1e-4;
+    vec3 specular = numerator / denom;
+
+    vec3 kS = F;
+    vec3 kD = (vec3(1.0) - kS) * (1.0 - u_metallic);
+
+    vec3 direct = (kD * albedo / 3.14159265 + specular) * NdotL * shadowFactor;
+    vec3 ambient = u_ambient * albedo;
+
+    OutColor = vec4(ambient + direct, albedoTex.a);
+    OutNormal = vec4(normalize(v_normalView), 0.0);
+}
+)";
 
 // ── shadow depth pass: geometry into one cascade layer, no color ──
 static const char* kDepthVS = R"(

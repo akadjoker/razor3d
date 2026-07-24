@@ -108,9 +108,21 @@ void MorphAnimator::write_vertices(const MorphKeyframes& kf, std::vector<MeshVer
     const size_t n = kf.vertex_count();
     if (n == 0 || work.size() < n || !m_current.clip) return;
 
+    // clamp into the mesh's actual frame range — a clip registered with a
+    // first/last outside what this particular MD3 export actually has
+    // (e.g. a shared clip table reused across meshes with different frame
+    // counts) would otherwise index kf.framePos out of bounds: silent UB
+    // reading garbage as a Vec3, not a clean crash at the bad index itself
+    // (see MorphAnimator::add_clip — clip ranges aren't validated there
+    // either, this is the last point before the vector indexing happens)
+    const int maxFrame = kf.frame_count() - 1;
+    auto clampFrame = [maxFrame](int f) { return maxFrame < 0 ? 0 : (f < 0 ? 0 : (f > maxFrame ? maxFrame : f)); };
+
     int a0, b0;
     float t0;
     frame_pair(m_current, a0, b0, t0);
+    a0 = clampFrame(a0);
+    b0 = clampFrame(b0);
     const std::vector<Vec3>& pa0 = kf.framePos[a0];
     const std::vector<Vec3>& pb0 = kf.framePos[b0];
     const bool hasN = !kf.frameNrm.empty();
@@ -118,7 +130,12 @@ void MorphAnimator::write_vertices(const MorphKeyframes& kf, std::vector<MeshVer
     const bool blending = m_blendT < 1.f && m_previous.clip;
     int a1 = 0, b1 = 0;
     float t1 = 0.f;
-    if (blending) frame_pair(m_previous, a1, b1, t1);
+    if (blending)
+    {
+        frame_pair(m_previous, a1, b1, t1);
+        a1 = clampFrame(a1);
+        b1 = clampFrame(b1);
+    }
     const std::vector<Vec3>* pa1 = blending ? &kf.framePos[a1] : nullptr;
     const std::vector<Vec3>* pb1 = blending ? &kf.framePos[b1] : nullptr;
 
@@ -158,9 +175,19 @@ Mat4 MorphAnimator::tag_transform(const MorphTags& tags, int tagIndex) const
         return Mat4::Translate(f0.origin) * Mat4(f0.rotation);
     }
 
+    // clamp into this tag track's actual frame range — see write_vertices's
+    // own comment: a clip's first/last can exceed what this particular
+    // MD3 export actually has (a clip table shared across meshes with
+    // different frame counts), which would otherwise index tags.perFrame
+    // out of bounds.
+    const int maxFrame = (int)tags.perFrame.size() - 1;
+    auto clampFrame = [maxFrame](int f) { return maxFrame < 0 ? 0 : (f < 0 ? 0 : (f > maxFrame ? maxFrame : f)); };
+
     int a0, b0;
     float t0;
     frame_pair(m_current, a0, b0, t0);
+    a0 = clampFrame(a0);
+    b0 = clampFrame(b0);
     const MorphTagFrame& fa0 = tags.perFrame[a0][tagIndex];
     const MorphTagFrame& fb0 = tags.perFrame[b0][tagIndex];
     Vec3 pos = fa0.origin.lerp(fb0.origin, t0);
@@ -172,6 +199,8 @@ Mat4 MorphAnimator::tag_transform(const MorphTags& tags, int tagIndex) const
         int a1, b1;
         float t1;
         frame_pair(m_previous, a1, b1, t1);
+        a1 = clampFrame(a1);
+        b1 = clampFrame(b1);
         const MorphTagFrame& fa1 = tags.perFrame[a1][tagIndex];
         const MorphTagFrame& fb1 = tags.perFrame[b1][tagIndex];
         Vec3 posPrev = fa1.origin.lerp(fb1.origin, t1);

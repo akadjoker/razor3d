@@ -5,6 +5,7 @@
 #include "scene/LightNode.hpp"
 #include "scene/Material.hpp"
 #include "scene/ReflectiveMaterial.hpp"
+#include "scene/PBRMaterial.hpp"
 #include "scene/DecalSystemNode.hpp"
 #include "scene/GrassSystemNode.hpp"
 #include "scene/TreeSystemNode.hpp"
@@ -265,6 +266,30 @@ bool SceneRenderer::init()
     m_reflective.SetInt("u_envMap", 0);
     m_reflective.SetInt("u_diffuse", 1);
 
+    if (!loadStage(m_pbr, gl::PipelineStage::VERTEX, kPbrVS) ||
+        !loadStage(m_pbr, gl::PipelineStage::FRAGMENT, kPbrFS) || !m_pbr.Link())
+        return false;
+    m_locPbrModel = m_pbr.GetLocation("u_model");
+    m_locPbrViewProj = m_pbr.GetLocation("u_viewProj");
+    m_locPbrView = m_pbr.GetLocation("u_view");
+    m_locPbrCameraPos = m_pbr.GetLocation("u_cameraPos");
+    m_locPbrLightDir = m_pbr.GetLocation("u_lightDir");
+    m_locPbrAmbient = m_pbr.GetLocation("u_ambient");
+    m_locPbrBaseColor = m_pbr.GetLocation("u_baseColor");
+    m_locPbrMetallic = m_pbr.GetLocation("u_metallic");
+    m_locPbrRoughness = m_pbr.GetLocation("u_roughness");
+    m_locPbrClipPlane = m_pbr.GetLocation("u_clipPlane");
+    m_locPbrCascadeMat0 = m_pbr.GetLocation("u_lightViewProj[0]");
+    m_locPbrSplits0 = m_pbr.GetLocation("u_splits[0]");
+    m_locPbrCascadeCount = m_pbr.GetLocation("u_cascadeCount");
+    m_locPbrShadowSize = m_pbr.GetLocation("u_shadowMapSize");
+    m_locPbrShadowNormalBias = m_pbr.GetLocation("u_shadowNormalBias");
+    m_pbr.Bind();
+    m_pbr.SetInt("u_albedo", 0);
+    m_pbr.SetInt("u_normalMap", 1);
+    m_pbr.SetInt("u_shadowMap", 2);
+    m_pbr.SetInt(m_locPbrCascadeCount, 0);
+
     if (!m_debug.LoadFromString(gl::PipelineStage::VERTEX, gl::Renderer::QuadShaderSource()) ||
         !loadStage(m_debug, gl::PipelineStage::FRAGMENT, kDebugFS) || !m_debug.Link())
         return false;
@@ -403,6 +428,10 @@ bool SceneRenderer::init()
     m_gray.Load2D(gray, 1, 1, gl::TextureFormat::RGBA8);
     const gl::u8 bspNeutral[4] = {43, 43, 43, 255}; // ~1/6*255 — see m_bspNeutralLM's comment
     m_bspNeutralLM.Load2D(bspNeutral, 1, 1, gl::TextureFormat::RGBA8);
+    // flat tangent-space normal (0,0,1 encoded as 0.5,0.5,1.0) — PBRMaterial
+    // fallback when normal_map is null, so kPbrFS never branches on it
+    const gl::u8 flatNormal[4] = {128, 128, 255, 255};
+    m_flatNormal.Load2D(flatNormal, 1, 1, gl::TextureFormat::RGBA8);
 
     m_materialGroups.reserve(32);
     m_ready = true;
@@ -415,6 +444,7 @@ void SceneRenderer::release()
     m_water.Release();
     m_mirror.Release();
     m_reflective.Release();
+    m_pbr.Release();
     m_oceanShader.Release();
     m_sky.Release();
     m_skyboxShader.Release();
@@ -463,6 +493,7 @@ void SceneRenderer::release()
     m_shadowFbo.Release();
     m_white.Release();
     m_gray.Release();
+    m_flatNormal.Release();
     m_bspNeutralLM.Release();
     m_cascades = 0;
     m_ready = false;
@@ -1492,61 +1523,92 @@ void SceneRenderer::draw_view(Scene& scene, const RenderView& v)
         }
     }
 
-    // groups (not items) sorted by (is-a-ready-ReflectiveMaterial, material
-    // pointer) — a handful of groups, not every item, so non-reflective
-    // groups draw first (m_forward stays bound throughout, matching
-    // today's behavior exactly) and reflective ones last (one shader
-    // switch total for the whole pass, not one per group boundary). See
-    // ReflectiveMaterial's doc comment for why the material's own TYPE —
-    // not a flag on the base Material, not a node type — decides the
-    // shader.
+    // PBR per-view uniforms — same shadow data as the forward block above,
+    // set on m_pbr's own locations/shadow unit (2, independent of
+    // m_forward's unit 1 — see PBRMaterial's doc comment).
+    m_pbr.Bind();
+    m_pbr.SetMat4(m_locPbrViewProj, vp.x);
+    m_pbr.SetMat4(m_locPbrView, v.view.x);
+    m_pbr.SetVec3(m_locPbrLightDir, m_lightDir.x, m_lightDir.y, m_lightDir.z);
+    m_pbr.SetVec3(m_locPbrAmbient, m_ambientColor.x, m_ambientColor.y, m_ambientColor.z);
+    m_pbr.SetVec3(m_locPbrCameraPos, v.cam_pos.x, v.cam_pos.y, v.cam_pos.z);
+    m_pbr.SetVec4(m_locPbrClipPlane, v.clip_plane.x, v.clip_plane.y, v.clip_plane.z, v.clip_plane.w);
+    m_pbr.SetInt(m_locPbrCascadeCount, m_shadows_active ? m_cascades : 0);
+    if (m_shadows_active && m_cascades > 0)
+    {
+        m_shadowTex.Bind(2);
+        m_pbr.SetVec2(m_locPbrShadowSize, (float)m_shadowSize, (float)m_shadowSize);
+        m_pbr.SetFloat(m_locPbrShadowNormalBias, m_shadowNormalBias);
+        for (int i = 0; i < m_cascades; ++i)
+        {
+            m_pbr.SetMat4(m_locPbrCascadeMat0 + i, m_cascadeMat[i].x);
+            m_pbr.SetFloat(m_locPbrSplits0 + i, m_splits[i + 1]);
+        }
+    }
+
+    // groups (not items) sorted by which shader they need — a handful of
+    // groups, not every item, so same-shader groups stay contiguous and
+    // there are at most 2 shader switches for the whole pass (not one per
+    // group boundary). See ReflectiveMaterial/PBRMaterial's doc comments
+    // for why the material's own TYPE — not a flag on the base Material,
+    // not a node type — decides the shader.
+    enum class GroupShader
+    {
+        Forward,
+        Pbr,
+        Reflective
+    };
+    auto shaderOf = [this](const MaterialGroup& g) {
+        Material* mat = g.material;
+        if (!mat) return GroupShader::Forward;
+        ReflectiveMaterial* refl = mat->as<ReflectiveMaterial>();
+        if (refl && (m_skybox || refl->env_gpu_ready)) return GroupShader::Reflective;
+        if (mat->as<PBRMaterial>()) return GroupShader::Pbr;
+        return GroupShader::Forward;
+    };
     std::stable_sort(m_materialGroups.begin(), m_materialGroups.end(),
-                     [](const MaterialGroup& a, const MaterialGroup& b) {
-                         const ReflectiveMaterial* ra = a.material ? a.material->as<ReflectiveMaterial>() : nullptr;
-                         const ReflectiveMaterial* rb = b.material ? b.material->as<ReflectiveMaterial>() : nullptr;
-                         bool wa = ra && ra->env_gpu_ready;
-                         bool wb = rb && rb->env_gpu_ready;
-                         if (wa != wb) return wa < wb;
+                     [&shaderOf](const MaterialGroup& a, const MaterialGroup& b) {
+                         GroupShader sa = shaderOf(a);
+                         GroupShader sb = shaderOf(b);
+                         if (sa != sb) return sa < sb;
                          return a.material < b.material;
                      });
 
-    bool reflectiveBound = false;
+    GroupShader boundShader = GroupShader::Forward;
+    m_forward.Bind();
     for (const MaterialGroup& group : m_materialGroups)
     {
         if (group.items.empty()) continue;
 
         Material* mat = group.material;
-        ReflectiveMaterial* refl = mat ? mat->as<ReflectiveMaterial>() : nullptr;
-        // prefer the scene's own shared skybox cubemap when one is set —
-        // effectively free (already loaded for sky rendering) and matches
-        // how Mojo3D/Wonkey do it (Scene.EnvTexture = Scene.SkyTexture,
-        // one texture every reflective material in the scene samples).
-        // Falls back to this material's own live per-frame capture
-        // (capture_reflective_materials) only when there's no skybox to
-        // reflect instead — e.g. a procedural-sky scene like
-        // zekeonyoursix, which has no cubemap texture to share.
-        bool wantReflective = refl && (m_skybox || refl->env_gpu_ready);
+        GroupShader want = shaderOf(group);
 
-        if (wantReflective != reflectiveBound)
+        if (want != boundShader)
         {
-            if (wantReflective)
-            {
+            if (want == GroupShader::Reflective)
                 m_reflective.Bind();
-                m_reflective.SetMat4(m_locRViewProj, vp.x);
-                m_reflective.SetVec3(m_locRCameraPos, v.cam_pos.x, v.cam_pos.y, v.cam_pos.z);
-            }
+            else if (want == GroupShader::Pbr)
+                m_pbr.Bind();
             else
-            {
                 m_forward.Bind();
-            }
-            reflectiveBound = wantReflective;
+            boundShader = want;
         }
 
         // set every per-MATERIAL uniform/texture exactly once for the
         // whole group — the point of grouping by material at collection
         // time instead of re-checking "did the material change" per item
-        if (wantReflective)
+        if (want == GroupShader::Reflective)
         {
+            ReflectiveMaterial* refl = mat->as<ReflectiveMaterial>();
+            // prefer the scene's own shared skybox cubemap when one is set
+            // — effectively free (already loaded for sky rendering) and
+            // matches how Mojo3D/Wonkey do it (Scene.EnvTexture =
+            // Scene.SkyTexture, one texture every reflective material in
+            // the scene samples). Falls back to this material's own live
+            // per-frame capture (capture_reflective_materials) only when
+            // there's no skybox to reflect instead — e.g. a
+            // procedural-sky scene like zekeonyoursix, which has no
+            // cubemap texture to share.
             gl::Texture* env = m_skybox ? m_skybox : &refl->env_cubemap;
             env->Bind(0);
             gl::Texture* diffuse = refl->diffuse ? refl->diffuse : &m_white;
@@ -1555,6 +1617,18 @@ void SceneRenderer::draw_view(Scene& scene, const RenderView& v)
                                  refl->base_color.z);
             m_reflective.SetFloat(m_locRReflectivity, refl->reflectivity);
             gl::Renderer::SetCull(refl->double_sided ? gl::CullMode::NONE : gl::CullMode::BACK);
+        }
+        else if (want == GroupShader::Pbr)
+        {
+            PBRMaterial* pbr = mat->as<PBRMaterial>();
+            gl::Texture* albedo = pbr->diffuse ? pbr->diffuse : &m_white;
+            albedo->Bind(0);
+            gl::Texture* normalMap = pbr->normal_map ? pbr->normal_map : &m_flatNormal;
+            normalMap->Bind(1);
+            m_pbr.SetVec3(m_locPbrBaseColor, pbr->base_color.x, pbr->base_color.y, pbr->base_color.z);
+            m_pbr.SetFloat(m_locPbrMetallic, pbr->metallic);
+            m_pbr.SetFloat(m_locPbrRoughness, pbr->roughness);
+            gl::Renderer::SetCull(pbr->double_sided ? gl::CullMode::NONE : gl::CullMode::BACK);
         }
         else
         {
@@ -1572,8 +1646,10 @@ void SceneRenderer::draw_view(Scene& scene, const RenderView& v)
 
         for (const RenderItem& item : group.items)
         {
-            if (wantReflective)
+            if (want == GroupShader::Reflective)
                 m_reflective.SetMat4(m_locRModel, item.world.x);
+            else if (want == GroupShader::Pbr)
+                m_pbr.SetMat4(m_locPbrModel, item.world.x);
             else
                 m_forward.SetMat4(m_locModel, item.world.x);
             item.vao->Bind();
