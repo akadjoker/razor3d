@@ -32,9 +32,25 @@ public:
     void set_materials(const std::vector<Material*>& m) { m_materials = m; }
     const std::vector<Material*>& get_materials() const { return m_materials; }
 
-    bool visible = true;
+    // Which AssetManager primitive shape (if any) this instance's mesh was
+    // built from — empty for a loaded/custom mesh. Editors use this to
+    // re-derive a scene file's "primitive" field without guessing from
+    // geometry; nothing at runtime reads it.
+    void set_primitive_name(const std::string& name) { m_primitiveName = name; }
+    const std::string& get_primitive_name() const { return m_primitiveName; }
+
+    // AssetManager registry name for an IMPORTED mesh (see AssetImporter) —
+    // mutually exclusive with primitive_name above (empty = not asset-backed).
+    void set_asset_name(const std::string& name) { m_assetName = name; }
+    const std::string& get_asset_name() const { return m_assetName; }
+
+    // `visible` itself now lives on Node (see Node.hpp) — every node type
+    // has it, not just this one.
+    bool cast_shadow = true; // false = excluded from every shadow-map collection pass, still renders normally
 
 private:
     Mesh* m_mesh;
     std::vector<Material*> m_materials;
+    std::string m_primitiveName;
+    std::string m_assetName;
 };

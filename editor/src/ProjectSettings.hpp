@@ -1,14 +1,10 @@
 #pragma once
 
 #include <scene/Math.hpp>
-#include <string>
 
-// Plain data + JSON persistence for editor/scene-level config that isn't
-// part of the Node tree itself (lighting/sky/shadow knobs on SceneRenderer).
-// Deliberately separate from — and much smaller than — the eventual scene
-// node-tree serializer (still deferred, see the plan): these are a handful
-// of scalars, not a graph, so they don't need the same design pass. JSON
-// chosen for consistency with that future format (already decided over XML).
+// Sky/ambient/shadow config that isn't part of the Node tree itself — lives
+// on Editor (see Editor::scene_settings()), saved/loaded as part of the
+// scene file by SceneSerializer.
 struct ProjectSettings
 {
     bool sky_enabled = true;
@@ -17,10 +13,27 @@ struct ProjectSettings
     bool shadows_active = true;
     float shadow_normal_bias = 0.05f;
 
-    // Returns false (and leaves *this unchanged) if the file doesn't exist
-    // or fails to parse — caller keeps whatever defaults/prior values it had.
-    bool Load(const std::string& path);
-    void Save(const std::string& path) const;
+    // SceneRenderer::enable_shadows() args — changing any of these means
+    // re-calling it (reallocates the shadow map), see Editor::ApplySceneSettings().
+    int shadow_cascades = 4;
+    int shadow_resolution = 2048;
+    float shadow_distance = 200.f;
+
+    // SceneRenderer::enable_post() args + their runtime params. NOTE: only
+    // wired up to actually render on the SCREEN path (SceneRenderer::render())
+    // today — the editor viewport uses draw_view() with its own plain FBO,
+    // which never runs the post chain at all, so these are stored/toggleable
+    // here but currently have NO visible effect in the editor. Making them
+    // show up in the viewport needs SceneRenderer's post chain (currently
+    // hardcoded around render()'s screen output) to accept an arbitrary
+    // output target — a bigger follow-up, not part of this pass.
+    bool ssao_enabled = false;
+    float ssao_radius = 0.5f;
+    float ssao_strength = 0.8f;
+    bool bloom_enabled = false;
+    float bloom_threshold = 1.0f;
+    float bloom_intensity = 0.6f;
+    bool godrays_enabled = false;
 };
 
 // Sun direction for a given time-of-day (0-24h): rises in +X at 6h, overhead

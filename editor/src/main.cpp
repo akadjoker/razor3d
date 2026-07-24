@@ -3,59 +3,32 @@
 // frame-loop logic here at all, that all lives in Editor::Run()/RunFrame().
 // See the plan's code-organization rule.
 
-#include <coregl/gl_core.hpp>
 #include <scene/Filesystem.hpp>
-#include <SDL2/SDL.h>
 #include <imgui.h>
 #include <backends/imgui_impl_sdl2.h>
 #include <backends/imgui_impl_opengl3.h>
 #include <cstdio>
+#include "Device.hpp"
 #include "Editor.hpp"
 #include "EditorTheme.hpp"
+#include "AppSettings.hpp"
 
 int main(int, char**)
 {
-    if (SDL_Init(SDL_INIT_VIDEO) != 0)
-    {
-        fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
-        return 1;
-    }
+    // reopen at the same size/position/monitor (and maximized state) as
+    // last session — AppSettings' window_w/h are -1 until the first save,
+    // which is when these fall back to the original fixed defaults
+    AppSettings& appSettings = AppSettings::instance();
+    int startW = appSettings.window_w() > 0 ? appSettings.window_w() : 1600;
+    int startH = appSettings.window_h() > 0 ? appSettings.window_h() : 900;
+    int startX = appSettings.window_x() >= 0 ? appSettings.window_x() : SDL_WINDOWPOS_CENTERED;
+    int startY = appSettings.window_y() >= 0 ? appSettings.window_y() : SDL_WINDOWPOS_CENTERED;
 
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 4);
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
-    SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
-    SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
-    SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
-
-    SDL_Window* window = SDL_CreateWindow("razor3d editor", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-                                          1600, 900, SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE);
-    if (!window)
-    {
-        fprintf(stderr, "SDL_CreateWindow: %s\n", SDL_GetError());
-        SDL_Quit();
+    Device device;
+    if (!device.Create("razor3d editor", startX, startY, startW, startH, appSettings.window_maximized()))
         return 1;
-    }
-
-    SDL_GLContext glContext = SDL_GL_CreateContext(window);
-    if (!glContext)
-    {
-        fprintf(stderr, "SDL_GL_CreateContext: %s\n", SDL_GetError());
-        SDL_DestroyWindow(window);
-        SDL_Quit();
-        return 1;
-    }
-    SDL_GL_SetSwapInterval(1);
-
-    if (!gl::Renderer::Init(SDL_GL_GetProcAddress))
-    {
-        fprintf(stderr, "gl::Renderer::Init failed\n");
-        SDL_GL_DeleteContext(glContext);
-        SDL_DestroyWindow(window);
-        SDL_Quit();
-        return 1;
-    }
-    printf("GL version : %s\n", gl::Renderer::GetVersionString());
-    printf("GL renderer: %s\n", gl::Renderer::GetRendererString());
+    SDL_Window* window = device.window();
+    SDL_GLContext glContext = device.gl_context();
 
     // asset lookup from the repo root, the build dir, or one/two levels
     // deeper — same multi-root search every demo/game already relies on
@@ -86,15 +59,22 @@ int main(int, char**)
     {
         Editor editor(window, glContext);
         editor.Run();
-    } // Editor destructor runs (frees panels/GPU-adjacent state) before the GL context goes away below
+    } // Editor destructor runs (frees panels/GPU-adjacent state, saves the scene) before the GL context goes away below
+
+    // capture geometry while the window still exists — SDL_GetWindowPosition/
+    // Size read garbage once maximized (report the pre-maximize size), so
+    // save the maximized flag separately and restore via SDL_MaximizeWindow
+    // instead of trying to persist the maximized pixel geometry itself
+    bool maximized = (SDL_GetWindowFlags(window) & SDL_WINDOW_MAXIMIZED) != 0;
+    int winX, winY, winW, winH;
+    SDL_GetWindowPosition(window, &winX, &winY);
+    SDL_GetWindowSize(window, &winW, &winH);
+    appSettings.set_window_geometry(winX, winY, winW, winH, maximized);
 
     ImGui_ImplOpenGL3_Shutdown();
     ImGui_ImplSDL2_Shutdown();
     ImGui::DestroyContext();
 
-    gl::Renderer::Shutdown();
-    SDL_GL_DeleteContext(glContext);
-    SDL_DestroyWindow(window);
-    SDL_Quit();
+    device.Destroy();
     return 0;
 }

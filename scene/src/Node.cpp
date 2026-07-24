@@ -75,6 +75,30 @@ bool Node::is_ancestor_of(const Node* node) const
     return false;
 }
 
+bool Node::move_child_earlier(Node* child)
+{
+    for (size_t i = 0; i < m_children.size(); ++i)
+        if (m_children[i] == child)
+        {
+            if (i == 0) return false;
+            std::swap(m_children[i - 1], m_children[i]);
+            return true;
+        }
+    return false;
+}
+
+bool Node::move_child_later(Node* child)
+{
+    for (size_t i = 0; i < m_children.size(); ++i)
+        if (m_children[i] == child)
+        {
+            if (i + 1 >= m_children.size()) return false;
+            std::swap(m_children[i], m_children[i + 1]);
+            return true;
+        }
+    return false;
+}
+
 void Node::propagate_ready()
 {
     // children first, then self — a node's _ready() can rely on its subtree
@@ -90,6 +114,7 @@ void Node::propagate_ready()
 
 void Node::propagate_update(float dt)
 {
+    if (!active) return; // inactive: skip self AND the whole subtree, same as Unity's SetActive(false)
     _update(dt);
     for (Node* child : m_children)
         child->propagate_update(dt);

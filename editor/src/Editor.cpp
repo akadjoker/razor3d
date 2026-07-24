@@ -1,20 +1,27 @@
 #include "Editor.hpp"
 #include "EditorPanel.hpp"
+#include <scene/SceneSerializer.hpp>
+#include "AppSettings.hpp"
+#include "AssetImporter.hpp"
 #include "panels/ViewportPanel.hpp"
 #include "panels/HierarchyPanel.hpp"
 #include "panels/InspectorPanel.hpp"
 #include "panels/ConsolePanel.hpp"
 #include "panels/SettingsPanel.hpp"
+#include "panels/AssetsPanel.hpp"
+#include "panels/GamePanel.hpp"
 
 #include <imgui.h>
 #include <imgui_internal.h> // DockBuilder* — building the default layout once, see DrawDockspace()
 #include <backends/imgui_impl_sdl2.h>
 #include <backends/imgui_impl_opengl3.h>
 #include <coregl/gl_renderer.hpp>
+#include <coregl/gl_log.hpp>
 
 #include <scene/MeshInstance.hpp>
 #include <scene/AssetManager.hpp>
 #include <scene/Material.hpp>
+#include <filesystem>
 #include <vector>
 #include <cstdio>
 #include <GL/gl.h> // TEMP debug screenshot only, see COREGL_SHOT below
@@ -22,16 +29,32 @@
 Editor::Editor(SDL_Window* window, void* glContext) : m_window(window), m_glContext(glContext)
 {
     m_renderer.init();
-    m_renderer.enable_shadows(); // SettingsPanel's "Shadows Active" toggle needs a shadow map to toggle
     BuildTestScene();
-    m_renderer.build_spatial_index(m_scene);
+    // The spatial index has to be manually rebuilt after every add/move/
+    // remove or it silently drops those instances from culling (they stop
+    // rendering AND stop casting shadows) — the editor mutates the tree
+    // constantly (create/delete/undo/drag), so it stays off here in favor
+    // of the plain tree walk.
+    m_renderer.set_use_spatial_index(false);
     BuildPanels();
+
+    // reopen whatever project was open last session, if it's still there —
+    // falls back to the BuildTestScene() demo content above if not
+    const std::string& lastProject = AppSettings::instance().last_project();
+    if (!lastProject.empty()) OpenProjectAt(lastProject);
 }
 
 Editor::~Editor()
 {
+    // otherwise anything done since the last explicit Save Scene / scene
+    // switch (including just clicking "Set as Active Camera") is silently
+    // lost on quit — there's no autosave, so this is the only remaining
+    // point that can catch it
+    SaveCurrentScene();
+
     for (EditorPanel* p : m_panels)
         delete p;
+    delete m_project;
 }
 
 void Editor::BuildPanels()
@@ -43,6 +66,8 @@ void Editor::BuildPanels()
     m_panels.push_back(new InspectorPanel(this));
     m_panels.push_back(new ConsolePanel(this));
     m_panels.push_back(new SettingsPanel(this));
+    m_panels.push_back(new AssetsPanel(this));
+    m_panels.push_back(new GamePanel(this));
 }
 
 void Editor::BuildTestScene()
@@ -123,12 +148,15 @@ void Editor::DrawDockspace()
         ImGuiID dockRight = ImGui::DockBuilderSplitNode(dockMain, ImGuiDir_Right, 0.25f, nullptr, &dockMain);
         ImGuiID dockLeft = ImGui::DockBuilderSplitNode(dockMain, ImGuiDir_Left, 0.2f, nullptr, &dockMain);
         ImGuiID dockBottom = ImGui::DockBuilderSplitNode(dockMain, ImGuiDir_Down, 0.25f, nullptr, &dockMain);
+        ImGuiID dockRightBottom = ImGui::DockBuilderSplitNode(dockRight, ImGuiDir_Down, 0.4f, nullptr, &dockRight);
 
         ImGui::DockBuilderDockWindow("Viewport", dockMain);
+        ImGui::DockBuilderDockWindow("Game", dockMain); // tabs with Viewport
         ImGui::DockBuilderDockWindow("Hierarchy", dockLeft);
         ImGui::DockBuilderDockWindow("Inspector", dockRight);
+        ImGui::DockBuilderDockWindow("Settings", dockRightBottom); // under Inspector, not tabbed with Console — visible without a click
         ImGui::DockBuilderDockWindow("Console", dockBottom);
-        ImGui::DockBuilderDockWindow("Settings", dockBottom); // tabs with Console — occasional-use, see SettingsPanel.hpp
+        ImGui::DockBuilderDockWindow("Assets", dockBottom); // tabs with Console
 
         ImGui::DockBuilderFinish(dockspaceId);
     }
@@ -136,6 +164,10 @@ void Editor::DrawDockspace()
     ImGui::DockSpace(dockspaceId, ImVec2(0.f, 0.f), ImGuiDockNodeFlags_None);
 
     ImGui::End();
+
+    DrawFileDialog();
+    DrawNewProjectSettingsPopup();
+    DrawNewSceneNamePopup();
 }
 
 void Editor::DrawMainMenuBar()
@@ -144,8 +176,30 @@ void Editor::DrawMainMenuBar()
 
     if (ImGui::BeginMenu("File"))
     {
-        // no scene load/save yet — see the plan's "What NOT to do"
-        ImGui::MenuItem("New Scene (not implemented yet)", nullptr, false, false);
+        if (ImGui::MenuItem("New Project..."))
+        {
+            m_pendingFileOp = PendingFileOp::NewProject;
+            m_fileDialog.Open(ImGuiFileDialog::Mode::ChooseFolder, BrowseStartDir());
+        }
+        if (ImGui::MenuItem("Open Project..."))
+        {
+            m_pendingFileOp = PendingFileOp::OpenProject;
+            m_fileDialog.Open(ImGuiFileDialog::Mode::ChooseFolder, BrowseStartDir());
+        }
+        const std::vector<std::string>& recent = AppSettings::instance().recent_projects();
+        if (ImGui::BeginMenu("Recent Projects", !recent.empty()))
+        {
+            for (const std::string& path : recent)
+                if (ImGui::MenuItem(path.c_str())) OpenProjectAt(path);
+            ImGui::EndMenu();
+        }
+        ImGui::Separator();
+        if (ImGui::MenuItem("Save Scene", nullptr, false, m_project != nullptr)) SaveCurrentScene();
+        if (ImGui::MenuItem("Import Asset...", nullptr, false, m_project != nullptr))
+        {
+            m_pendingFileOp = PendingFileOp::ImportAsset;
+            m_fileDialog.Open(ImGuiFileDialog::Mode::OpenFile, m_project->assets_path());
+        }
         ImGui::Separator();
         if (ImGui::MenuItem("Quit")) m_running = false;
         ImGui::EndMenu();
@@ -154,6 +208,22 @@ void Editor::DrawMainMenuBar()
     {
         if (ImGui::MenuItem("Undo", "Ctrl+Z", false, m_commands.can_undo())) m_commands.Undo();
         if (ImGui::MenuItem("Redo", "Ctrl+Y", false, m_commands.can_redo())) m_commands.Redo();
+        ImGui::EndMenu();
+    }
+    if (ImGui::BeginMenu("Scenes", m_project != nullptr))
+    {
+        if (m_project)
+        {
+            for (int i = 0; i < (int)m_project->scenes().size(); ++i)
+            {
+                const SceneEntry& entry = m_project->scenes()[i];
+                bool isActive = i == m_project->active_index();
+                if (ImGui::MenuItem(entry.name.c_str(), nullptr, isActive) && !isActive)
+                    SwitchScene(m_project->scene_path(entry));
+            }
+            ImGui::Separator();
+            if (ImGui::MenuItem("New Scene...")) m_showNewSceneNamePopup = true;
+        }
         ImGui::EndMenu();
     }
     if (ImGui::BeginMenu("Windows"))
@@ -167,6 +237,254 @@ void Editor::DrawMainMenuBar()
     }
 
     ImGui::EndMenuBar();
+}
+
+std::filesystem::path Editor::BrowseStartDir() const
+{
+    const std::string& last = AppSettings::instance().last_browse_dir();
+    std::error_code ec;
+    if (!last.empty() && std::filesystem::is_directory(last, ec)) return last;
+    return std::filesystem::current_path();
+}
+
+void Editor::DrawFileDialog()
+{
+    if (!m_fileDialog.Render(std::filesystem::current_path(), std::filesystem::current_path(),
+                             std::filesystem::current_path()))
+        return;
+    if (!m_fileDialog.HasResult()) return;
+
+    ImGuiFileDialog::Result result = m_fileDialog.ConsumeResult();
+    PendingFileOp op = m_pendingFileOp;
+    m_pendingFileOp = PendingFileOp::None;
+    if (!result.accepted) return;
+
+    std::string rootDir = result.path.string();
+    // remember where the user actually was — folders as-is, files by their
+    // containing directory — so the NEXT dialog reopens here instead of cwd
+    AppSettings::instance().set_last_browse_dir(
+        result.mode == ImGuiFileDialog::Mode::ChooseFolder ? rootDir : result.path.parent_path().string());
+
+    if (op == PendingFileOp::NewProject)
+    {
+        // actual creation deferred to CreatePendingProject(), once the user
+        // confirms the project name (and tweaks starting sky/shadow
+        // settings) in the popup — the project gets its OWN subfolder under
+        // rootDir, not rootDir itself, so picking e.g. "Documents" doesn't
+        // dump scenes/assets/project.json directly into it
+        m_pendingProjectParentDir = rootDir;
+        std::string suggested = result.path.filename().string();
+        std::snprintf(m_pendingProjectNameBuf, sizeof(m_pendingProjectNameBuf), "%s", suggested.c_str());
+        m_sceneSettings = ProjectSettings();
+        m_showNewProjectSettingsPopup = true;
+    }
+    else if (op == PendingFileOp::OpenProject)
+    {
+        OpenProjectAt(rootDir);
+    }
+    else if (op == PendingFileOp::ImportAsset)
+    {
+        ImportAssetFile(result.path.string());
+    }
+}
+
+void Editor::ImportAssetFile(const std::string& sourcePath)
+{
+    if (!m_project) return;
+
+    if (!IsSupportedAssetFile(sourcePath))
+    {
+        gl::Log::Error("Import Asset: unsupported file '%s'", sourcePath.c_str());
+        return;
+    }
+
+    std::string fileName = std::filesystem::path(sourcePath).filename().string();
+    std::string assetName = m_project->AddAsset(fileName);
+    std::string destPath = m_project->asset_path(m_project->assets().back());
+
+    std::error_code ec;
+    if (std::filesystem::path(sourcePath) != std::filesystem::path(destPath))
+        std::filesystem::copy_file(sourcePath, destPath, std::filesystem::copy_options::overwrite_existing, ec);
+
+    bool loaded = IsSupportedMeshFile(destPath) ? LoadMeshAsset(assetName, destPath) != nullptr
+                                                : LoadTextureAsset(assetName, destPath) != nullptr;
+    if (ec || !loaded)
+    {
+        gl::Log::Error("Import Asset: failed to import '%s'", sourcePath.c_str());
+        m_project->assets().pop_back();
+        return;
+    }
+
+    m_project->Save();
+}
+
+bool Editor::OpenProjectAt(const std::string& rootDir)
+{
+    Project* opened = Project::OpenExisting(rootDir);
+    if (!opened) return false;
+
+    if (m_project) SaveCurrentScene();
+    delete m_project;
+    m_project = opened;
+
+    ResetSceneState();
+    m_sceneSettings = m_project->settings(); // sky/shadow/post-process are project-wide, not per scene
+    LoadProjectAssets(*m_project); // register imported meshes into AssetManager before any scene can reference them
+    std::string path = m_project->active_scene_path();
+    if (!path.empty()) LoadScene(m_scene, path);
+    m_scene.ready();
+    ApplySceneSettings();
+
+    AppSettings::instance().NoteOpenedProject(rootDir);
+    return true;
+}
+
+void Editor::CreatePendingProject()
+{
+    std::string finalRoot = (std::filesystem::path(m_pendingProjectParentDir) / m_pendingProjectNameBuf).string();
+
+    if (m_project) SaveCurrentScene();
+    delete m_project;
+    m_project = Project::CreateNew(finalRoot, m_pendingProjectNameBuf);
+    m_project->settings() = m_sceneSettings; // whatever the New Project popup was left showing
+    std::string firstScenePath = m_project->AddScene("Main");
+    m_project->Save();
+
+    ResetSceneState();
+    SaveScene(m_scene, firstScenePath); // persist the empty Main scene
+    m_scene.ready();
+    ApplySceneSettings();
+
+    AppSettings::instance().NoteOpenedProject(finalRoot);
+}
+
+void Editor::DrawNewProjectSettingsPopup()
+{
+    if (m_showNewProjectSettingsPopup)
+    {
+        ImGui::OpenPopup("New Project Settings");
+        m_showNewProjectSettingsPopup = false;
+    }
+
+    if (ImGui::BeginPopupModal("New Project Settings", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+    {
+        ImGui::InputText("Name", m_pendingProjectNameBuf, sizeof(m_pendingProjectNameBuf));
+        std::string finalRoot = (std::filesystem::path(m_pendingProjectParentDir) / m_pendingProjectNameBuf).string();
+        ImGui::TextDisabled("%s", finalRoot.c_str());
+        ImGui::Separator();
+
+        ImGui::TextUnformatted("Sky");
+        ImGui::Checkbox("Sky Enabled", &m_sceneSettings.sky_enabled);
+        ImGui::SliderFloat("Time of Day", &m_sceneSettings.time_of_day, 0.f, 24.f, "%.1fh");
+        ImGui::ColorEdit3("Ambient Color", &m_sceneSettings.ambient_color.x,
+                          ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_PickerHueWheel);
+
+        ImGui::Spacing();
+        ImGui::TextUnformatted("Shadows");
+        ImGui::Checkbox("Shadows Active", &m_sceneSettings.shadows_active);
+        ImGui::SliderInt("Cascades", &m_sceneSettings.shadow_cascades, 1, 4);
+        ImGui::SliderFloat("Distance", &m_sceneSettings.shadow_distance, 10.f, 1000.f, "%.0f");
+
+        ImGui::Spacing();
+        bool nameEmpty = m_pendingProjectNameBuf[0] == '\0';
+        ImGui::BeginDisabled(nameEmpty);
+        if (ImGui::Button("Create Project"))
+        {
+            CreatePendingProject();
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel")) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+}
+
+void Editor::DrawNewSceneNamePopup()
+{
+    if (m_showNewSceneNamePopup)
+    {
+        ImGui::OpenPopup("New Scene");
+        m_showNewSceneNamePopup = false;
+    }
+
+    if (ImGui::BeginPopupModal("New Scene", nullptr, ImGuiWindowFlags_AlwaysAutoResize))
+    {
+        ImGui::InputText("Name", m_newSceneNameBuf, sizeof(m_newSceneNameBuf));
+        if (ImGui::Button("Create"))
+        {
+            SaveCurrentScene(); // saves the scene being left, while it's still the active index
+            std::string path = m_project->AddScene(m_newSceneNameBuf); // also moves active_index to the new entry
+            m_project->Save();
+
+            ResetSceneState();
+            SaveScene(m_scene, path); // persist the new empty scene to disk — settings are project-wide, untouched
+            m_scene.ready();
+
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Cancel")) ImGui::CloseCurrentPopup();
+        ImGui::EndPopup();
+    }
+}
+
+void Editor::SaveCurrentScene()
+{
+    if (!m_project) return;
+    std::string path = m_project->active_scene_path();
+    if (path.empty()) return;
+    SaveScene(m_scene, path);
+}
+
+void Editor::ApplySceneSettings()
+{
+    m_renderer.set_sky_enabled(m_sceneSettings.sky_enabled);
+    m_renderer.set_light_dir(TimeOfDayToLightDir(m_sceneSettings.time_of_day));
+    m_renderer.set_ambient_color(m_sceneSettings.ambient_color);
+    m_renderer.set_shadows_active(m_sceneSettings.shadows_active);
+    m_renderer.set_shadow_normal_bias(m_sceneSettings.shadow_normal_bias);
+    m_renderer.enable_shadows(m_sceneSettings.shadow_cascades, m_sceneSettings.shadow_resolution,
+                              m_sceneSettings.shadow_distance);
+
+    // stored/toggleable, but currently only visible on the screen render()
+    // path — see the comment on ProjectSettings' post-process fields
+    m_renderer.enable_post(m_sceneSettings.godrays_enabled, m_sceneSettings.ssao_enabled,
+                           m_sceneSettings.bloom_enabled);
+    m_renderer.set_ssao_enabled(m_sceneSettings.ssao_enabled);
+    m_renderer.set_ssao_params(m_sceneSettings.ssao_radius, m_sceneSettings.ssao_strength);
+    m_renderer.set_bloom_enabled(m_sceneSettings.bloom_enabled);
+    m_renderer.set_bloom_params(m_sceneSettings.bloom_threshold, m_sceneSettings.bloom_intensity);
+
+    // sky/shadow/post-process are project-wide (see Project::settings()) —
+    // keep project.json in sync with whatever SettingsPanel/the New Project
+    // popup just changed
+    if (m_project)
+    {
+        m_project->settings() = m_sceneSettings;
+        m_project->Save();
+    }
+}
+
+void Editor::ResetSceneState()
+{
+    m_scene.release_gpu();
+    m_scene.clear();
+    set_selected(nullptr);
+    m_commands.Clear();
+}
+
+void Editor::SwitchScene(const std::string& fullPath)
+{
+    SaveCurrentScene(); // saves at the OLD active index — m_project itself doesn't change here
+
+    for (int i = 0; i < (int)m_project->scenes().size(); ++i)
+        if (m_project->scene_path(m_project->scenes()[i]) == fullPath) m_project->set_active_index(i);
+    m_project->Save();
+
+    ResetSceneState();
+    LoadScene(m_scene, fullPath); // settings are project-wide, untouched by switching scenes
+    m_scene.ready();
 }
 
 void Editor::RunFrame(float dt)

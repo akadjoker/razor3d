@@ -15,12 +15,7 @@
 // same one-definition constraint the vendored .inl already implies.
 #include "MaterialDesign.inl"
 
-// "Black" theme colors, copied from the full Lumos engine
-// (Lumos/Source/Lumos/ImGui/ImGuiUtilities.cpp's SetTheme(Black)) — a
-// complete, self-contained palette (unlike Lumos's own default "Dark"
-// theme, which pulls in a couple of externs this editor has no equivalent
-// for). Call once, right after ImGui::StyleColorsDark() (which seeds
-// everything this doesn't explicitly override).
+
 inline void ApplyEditorTheme()
 {
     ImVec4* c = ImGui::GetStyle().Colors;
@@ -63,8 +58,7 @@ inline void ApplyEditorTheme()
     c[ImGuiCol_TabUnfocused] = ImVec4(0.00f, 0.00f, 0.00f, 0.52f);
     c[ImGuiCol_TabUnfocusedActive] = ImVec4(0.14f, 0.14f, 0.14f, 1.00f);
     c[ImGuiCol_DockingPreview] = ImVec4(0.33f, 0.67f, 0.86f, 1.00f);
-    c[ImGuiCol_DockingEmptyBg] = ImVec4(0.10f, 0.10f, 0.10f, 1.00f); // Lumos uses pure red here (empty-dockspace warning color) — too alarming for a plain background, dimmed to match WindowBg instead
-    c[ImGuiCol_PlotLines] = ImVec4(0.61f, 0.61f, 0.61f, 1.00f);
+    c[ImGuiCol_DockingEmptyBg] = ImVec4(0.10f, 0.10f, 0.10f, 1.00f); 
     c[ImGuiCol_PlotLinesHovered] = ImVec4(1.00f, 0.43f, 0.35f, 1.00f);
     c[ImGuiCol_PlotHistogram] = ImVec4(0.90f, 0.70f, 0.00f, 1.00f);
     c[ImGuiCol_PlotHistogramHovered] = ImVec4(1.00f, 0.60f, 0.00f, 1.00f);
@@ -89,10 +83,7 @@ inline void ApplyEditorTheme()
 
 // Merges Material Design Icons glyphs into the already-loaded default font
 // (call after io.Fonts->AddFontDefault(), before io.Fonts->Build() /
-// ImGui_ImplOpenGL3_CreateFontsTexture()) — same MergeMode technique as
-// the user's own ImGuiFontAwesome.h, just this editor's primary icon set
-// (see the plan's provenance note: vendored from the full Lumos engine
-// repo, confirmed these are real font glyphs, not hand-drawn art).
+
 inline bool LoadEditorIconFont(ImGuiIO& io, float iconSizePixels = 16.f)
 {
     static const ImWchar iconRanges[] = {ICON_MIN_MDI, ICON_MAX_MDI, 0};

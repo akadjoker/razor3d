@@ -65,6 +65,22 @@ public:
     const std::string& get_name() const { return m_name; }
     void set_name(const std::string& name) { m_name = name; }
 
+    // Free-form grouping label (editor node search/filter, gameplay lookups
+    // by category) — separate from get_name()'s per-node identity. Empty by
+    // default; nothing in the engine itself reads it.
+    std::string tag;
+
+    // Rendering visibility — MeshInstance used to own this alone; promoted
+    // here so every node type has it (a Node3D group toggling `visible`
+    // hides its whole subtree in one flip, not just itself if it happened
+    // to also be a MeshInstance). Scene::collect_node() checks it.
+    bool visible = true;
+    // Whether propagate_update() runs for this node AND its subtree — an
+    // inactive node still exists/renders (see `visible` for that) but does
+    // nothing per-frame. Unlike `visible`, this doesn't skip rendering by
+    // itself; a script/behavior would check it to skip its own logic too.
+    bool active = true;
+
     // --- Hierarquia ---
     // Cria um filho já na árvore — sem new nem cast no código do jogo:
     //   Camera3D* cam = scene.root().create_child<Camera3D>("fly");
@@ -88,6 +104,12 @@ public:
 
     Node* find_child(const std::string& name, bool recursive = true) const;
     bool is_ancestor_of(const Node* node) const;
+
+    // Reorders `child` one slot earlier/later among its siblings (get_children()'s
+    // vector order — also the draw/traversal order and what the Hierarchy
+    // panel's rows show). No-op at either end. False if child isn't ours.
+    bool move_child_earlier(Node* child);
+    bool move_child_later(Node* child);
 
     // --- Ciclo de vida (propagação na árvore) ---
     void propagate_ready();          // filhos primeiro, depois o próprio _ready()

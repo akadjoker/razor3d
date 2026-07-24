@@ -761,7 +761,7 @@ void SceneRenderer::draw_shadow_views(Scene& scene, Camera3D* camera)
         Frustum cascadeFrustum;
         cascadeFrustum.build(Mat4::Identity(), m_cascadeMat[c]);
         m_shadow_items.clear();
-        scene.collect(m_shadow_items, &cascadeFrustum, (m_octree_built && m_octree_enabled) ? &m_octree : nullptr);
+        scene.collect(m_shadow_items, &cascadeFrustum, (m_octree_built && m_octree_enabled) ? &m_octree : nullptr, true);
 
         m_shadowFbo.AttachTextureLayer(m_shadowTex, gl::Attachment::DEPTH, c);
         gl::Renderer::Clear(false, true);
@@ -817,10 +817,19 @@ void SceneRenderer::set_light_dir(const Vec3& dir)
 
 void SceneRenderer::collect_lights(Node* node, std::vector<LightNode*>& out)
 {
+    if (!node->visible) return; // same rule as mesh rendering — hides the whole subtree, light included
+
     LightNode* l = node->as<LightNode>();
     if (l) out.push_back(l);
     for (Node* child : node->get_children())
         collect_lights(child, out);
+}
+
+void SceneRenderer::update_lights(Scene& scene, bool shadows)
+{
+    m_lights.clear();
+    collect_lights(&scene.root(), m_lights);
+    if (shadows && !m_lights.empty()) draw_light_shadows(scene);
 }
 
 // Renders the shadow maps of shadow-casting local lights: six distance-cube
@@ -873,7 +882,7 @@ void SceneRenderer::draw_light_shadows(Scene& scene)
                 Frustum faceFrustum;
                 faceFrustum.build(viewFace, proj);
                 m_shadow_items.clear();
-                scene.collect(m_shadow_items, &faceFrustum, (m_octree_built && m_octree_enabled) ? &m_octree : nullptr);
+                scene.collect(m_shadow_items, &faceFrustum, (m_octree_built && m_octree_enabled) ? &m_octree : nullptr, true);
 
                 for (const RenderItem& item : m_shadow_items)
                 {
@@ -908,7 +917,7 @@ void SceneRenderer::draw_light_shadows(Scene& scene)
             Frustum spotFrustum;
             spotFrustum.build(viewSpot, projSpot);
             m_shadow_items.clear();
-            scene.collect(m_shadow_items, &spotFrustum, (m_octree_built && m_octree_enabled) ? &m_octree : nullptr);
+            scene.collect(m_shadow_items, &spotFrustum, (m_octree_built && m_octree_enabled) ? &m_octree : nullptr, true);
 
             m_depth.Bind();
             for (const RenderItem& item : m_shadow_items)
@@ -2081,9 +2090,7 @@ void SceneRenderer::render(Scene& scene, int viewport_w, int viewport_h)
     if (m_cascades > 0) draw_shadow_views(scene, camera);
 
     // ── local lights: point cubemaps + spot maps ──
-    m_lights.clear();
-    collect_lights(&scene.root(), m_lights);
-    if (!m_lights.empty()) draw_light_shadows(scene);
+    update_lights(scene);
 
     m_waters.clear();
     collect_water(&scene.root(), m_waters);
@@ -2242,165 +2249,12 @@ void SceneRenderer::render(Scene& scene, int viewport_w, int viewport_h)
     collect_lensflares(&scene.root(), m_lensflares);
     if (!m_lensflares.empty()) draw_lensflares(*camera);
 
-    if (post)
-    {
-        gl::Renderer::SetDepthTest(false);
-        gl::Renderer::SetCull(gl::CullMode::NONE);
-
-        // two ping-pong buffers (m_hdrFbo/m_hdrColor, m_pingFbo/m_pingColor)
-        // carry the color through however many of these stages are active —
-        // each stage reads colorSrc and writes into whichever buffer ISN'T
-        // colorSrc's owner, then hands that buffer to the next stage.
-        auto otherTarget = [&](const gl::Texture* src) -> gl::FrameBuffer* {
-            return src == &m_hdrColor ? &m_pingFbo : &m_hdrFbo;
-        };
-        auto otherTexture = [&](const gl::Texture* src) -> const gl::Texture* {
-            return src == &m_hdrColor ? &m_pingColor : &m_hdrColor;
-        };
-
-        const gl::Texture* colorSrc = &m_hdrColor;
-
-        if (m_ssao_enabled)
-        {
-            // raw hemisphere AO from the depth buffer into m_ssaoColor
-            m_ssaoFbo.Bind();
-            gl::Renderer::Viewport(0, 0, viewport_w, viewport_h);
-            m_ssao.Bind();
-            m_hdrDepth.Bind(0);
-            m_ssaoNoise.Bind(1);
-            m_hdrNormal.Bind(2);
-            m_ssao.SetMat4("u_proj", proj.x);
-            Mat4 invProj = Mat4::Inverse(proj);
-            m_ssao.SetMat4("u_invProj", invProj.x);
-            m_ssao.SetVec2("u_noiseScale", (float)viewport_w / 8.f, (float)viewport_h / 8.f);
-            m_ssao.SetFloat("u_radius", m_ssaoRadius);
-            m_ssao.SetFloat("u_bias", 0.025f);
-            m_ssao.SetFloat("u_strength", m_ssaoStrength);
-            gl::Renderer::DrawFullscreenTriangle();
-
-            // blur the noise out and multiply straight into the color chain
-            gl::FrameBuffer* dst = otherTarget(colorSrc);
-            dst->Bind();
-            gl::Renderer::Viewport(0, 0, viewport_w, viewport_h);
-            m_ssaoBlur.Bind();
-            m_ssaoColor.Bind(0);
-            const_cast<gl::Texture*>(colorSrc)->Bind(1);
-            m_ssaoBlur.SetVec2("u_texelSize", 1.f / (float)viewport_w, 1.f / (float)viewport_h);
-            gl::Renderer::DrawFullscreenTriangle();
-            colorSrc = otherTexture(colorSrc);
-        }
-
-        if (m_godrays_enabled && m_cascades > 0)
-        {
-            // volumetric sun: march the LAST cascade through the scene depth
-            gl::FrameBuffer* dst = otherTarget(colorSrc);
-            dst->Bind();
-            gl::Renderer::Viewport(0, 0, viewport_w, viewport_h);
-            m_godray.Bind();
-            const_cast<gl::Texture*>(colorSrc)->Bind(0);
-            m_hdrDepth.Bind(1);
-            m_shadowTex.Bind(2);
-            const int last = m_cascades - 1;
-            m_godray.SetMat4("u_lightMat", m_cascadeMat[last].x);
-            m_godray.SetFloat("u_lastLayer", (float)last);
-            Mat4 invViewProj = Mat4::Inverse(proj * view);
-            m_godray.SetMat4("u_invViewProj", invViewProj.x);
-            m_godray.SetVec3("u_cameraPos", cameraPos.x, cameraPos.y, cameraPos.z);
-            m_godray.SetVec3("u_lightDir", m_lightDir.x, m_lightDir.y, m_lightDir.z);
-            m_godray.SetVec3("u_lightColor", 1.0f, 0.92f, 0.78f);
-            m_godray.SetVec4("u_params", 24.f, 1.4f, 1.10f, 900.f);
-            m_godray.SetFloat("u_asymmetry", 0.7f);
-            gl::Renderer::DrawFullscreenTriangle();
-            colorSrc = otherTexture(colorSrc);
-        }
-
-        if (m_bloom_enabled)
-        {
-            // 1) bright-pass extract, full-res source into level 0
-            m_bloomFbo[0].Bind();
-            gl::Renderer::Viewport(0, 0, m_bloomMipW[0], m_bloomMipH[0]);
-            m_bloomExtract.Bind();
-            const_cast<gl::Texture*>(colorSrc)->Bind(0);
-            m_bloomExtract.SetFloat("u_threshold", m_bloomThreshold);
-            m_bloomExtract.SetFloat("u_exposure", m_exposure);
-            gl::Renderer::DrawFullscreenTriangle();
-
-            // 2) downsample the rest of the chain, level i-1 -> level i
-            m_bloomDownsample.Bind();
-            for (int i = 1; i < kBloomMips; ++i)
-            {
-                m_bloomFbo[i].Bind();
-                gl::Renderer::Viewport(0, 0, m_bloomMipW[i], m_bloomMipH[i]);
-                m_bloomColor[i - 1].Bind(0);
-                gl::Renderer::DrawFullscreenTriangle();
-            }
-
-            // 3) blur each level in place (horizontal into the scratch
-            // buffer, vertical back into m_bloomColor[i]) — small-radius
-            // taps, but each level is already a fraction of the size of
-            // the one before, so the same taps cover proportionally more
-            // of the image the smaller the level gets
-            m_bloomBlur.Bind();
-            for (int i = 0; i < kBloomMips; ++i)
-            {
-                int mw = m_bloomMipW[i], mh = m_bloomMipH[i];
-                gl::Renderer::Viewport(0, 0, mw, mh);
-
-                m_bloomBlurFbo[i].Bind();
-                m_bloomColor[i].Bind(0);
-                m_bloomBlur.SetVec2("u_texelSize", 1.f / (float)mw, 0.f);
-                gl::Renderer::DrawFullscreenTriangle();
-
-                m_bloomFbo[i].Bind();
-                m_bloomBlurColor[i].Bind(0);
-                m_bloomBlur.SetVec2("u_texelSize", 0.f, 1.f / (float)mh);
-                gl::Renderer::DrawFullscreenTriangle();
-            }
-
-            // 4) upsample-add smallest to largest — each add samples the
-            // smaller (already-combined) level at the bigger level's UVs,
-            // which is a free bilinear upsample, into the scratch buffer
-            // that level's blur pass just finished using
-            m_bloomUpsample.Bind();
-            const gl::Texture* accum = &m_bloomColor[kBloomMips - 1];
-            for (int i = kBloomMips - 2; i >= 0; --i)
-            {
-                m_bloomBlurFbo[i].Bind();
-                gl::Renderer::Viewport(0, 0, m_bloomMipW[i], m_bloomMipH[i]);
-                m_bloomColor[i].Bind(0);
-                const_cast<gl::Texture*>(accum)->Bind(1);
-                gl::Renderer::DrawFullscreenTriangle();
-                accum = &m_bloomBlurColor[i];
-            }
-
-            // 5) additive composite back onto the full-res color chain
-            gl::FrameBuffer* dst = otherTarget(colorSrc);
-            dst->Bind();
-            gl::Renderer::Viewport(0, 0, viewport_w, viewport_h);
-            m_bloomComposite.Bind();
-            const_cast<gl::Texture*>(colorSrc)->Bind(0);
-            const_cast<gl::Texture*>(accum)->Bind(1);
-            m_bloomComposite.SetFloat("u_intensity", m_bloomIntensity);
-            gl::Renderer::DrawFullscreenTriangle();
-            colorSrc = otherTexture(colorSrc);
-        }
-
-        // filmic tonemap to the screen — offset+scaled by render_fit()'s
-        // rect if in effect, same as draw_view()'s own screen-target branch
-        gl::Renderer::BindScreen();
-        gl::Renderer::Viewport(m_outputX, m_outputY, m_outputW > 0 ? m_outputW : viewport_w,
-                               m_outputH > 0 ? m_outputH : viewport_h);
-        m_tonemap.Bind();
-        const_cast<gl::Texture*>(colorSrc)->Bind(0);
-        m_tonemap.SetFloat("u_exposure", m_exposure);
-        gl::Renderer::DrawFullscreenTriangle();
-        gl::Renderer::SetDepthTest(true);
-    }
+    if (post) run_post_chain(viewport_w, viewport_h, view, proj, cameraPos, nullptr);
 
     if (m_debug_views) draw_debug_views(viewport_w, viewport_h);
     if (m_show_shadow_map) draw_shadow_map_debug(viewport_w, viewport_h);
 
-    if (m_show_light_gizmos) draw_light_gizmos(proj * view);
+    if (m_show_light_gizmos) draw_light_gizmos(proj * view, camera->global_right(), camera->global_up());
     if (m_show_octree_debug) draw_octree_debug(proj * view);
     if (m_show_mesh_bounds) draw_mesh_bounds_debug(scene.root(), proj * view);
     draw_debug_surface_index(proj * view);
@@ -2423,6 +2277,191 @@ void SceneRenderer::render(Scene& scene, int viewport_w, int viewport_h)
     }
 
     if (m_show_stats) draw_stats(viewport_w, viewport_h);
+}
+
+void SceneRenderer::run_post_chain(int viewport_w, int viewport_h, const Mat4& view, const Mat4& proj,
+                                   const Vec3& cameraPos, gl::FrameBuffer* finalTarget)
+{
+    gl::Renderer::SetDepthTest(false);
+    gl::Renderer::SetCull(gl::CullMode::NONE);
+
+    // two ping-pong buffers (m_hdrFbo/m_hdrColor, m_pingFbo/m_pingColor)
+    // carry the color through however many of these stages are active —
+    // each stage reads colorSrc and writes into whichever buffer ISN'T
+    // colorSrc's owner, then hands that buffer to the next stage.
+    auto otherTarget = [&](const gl::Texture* src) -> gl::FrameBuffer* {
+        return src == &m_hdrColor ? &m_pingFbo : &m_hdrFbo;
+    };
+    auto otherTexture = [&](const gl::Texture* src) -> const gl::Texture* {
+        return src == &m_hdrColor ? &m_pingColor : &m_hdrColor;
+    };
+
+    const gl::Texture* colorSrc = &m_hdrColor;
+
+    if (m_ssao_enabled)
+    {
+        // raw hemisphere AO from the depth buffer into m_ssaoColor
+        m_ssaoFbo.Bind();
+        gl::Renderer::Viewport(0, 0, viewport_w, viewport_h);
+        m_ssao.Bind();
+        m_hdrDepth.Bind(0);
+        m_ssaoNoise.Bind(1);
+        m_hdrNormal.Bind(2);
+        m_ssao.SetMat4("u_proj", proj.x);
+        Mat4 invProj = Mat4::Inverse(proj);
+        m_ssao.SetMat4("u_invProj", invProj.x);
+        m_ssao.SetVec2("u_noiseScale", (float)viewport_w / 8.f, (float)viewport_h / 8.f);
+        m_ssao.SetFloat("u_radius", m_ssaoRadius);
+        m_ssao.SetFloat("u_bias", 0.025f);
+        m_ssao.SetFloat("u_strength", m_ssaoStrength);
+        gl::Renderer::DrawFullscreenTriangle();
+
+        // blur the noise out and multiply straight into the color chain
+        gl::FrameBuffer* dst = otherTarget(colorSrc);
+        dst->Bind();
+        gl::Renderer::Viewport(0, 0, viewport_w, viewport_h);
+        m_ssaoBlur.Bind();
+        m_ssaoColor.Bind(0);
+        const_cast<gl::Texture*>(colorSrc)->Bind(1);
+        m_ssaoBlur.SetVec2("u_texelSize", 1.f / (float)viewport_w, 1.f / (float)viewport_h);
+        gl::Renderer::DrawFullscreenTriangle();
+        colorSrc = otherTexture(colorSrc);
+    }
+
+    if (m_godrays_enabled && m_cascades > 0)
+    {
+        // volumetric sun: march the LAST cascade through the scene depth
+        gl::FrameBuffer* dst = otherTarget(colorSrc);
+        dst->Bind();
+        gl::Renderer::Viewport(0, 0, viewport_w, viewport_h);
+        m_godray.Bind();
+        const_cast<gl::Texture*>(colorSrc)->Bind(0);
+        m_hdrDepth.Bind(1);
+        m_shadowTex.Bind(2);
+        const int last = m_cascades - 1;
+        m_godray.SetMat4("u_lightMat", m_cascadeMat[last].x);
+        m_godray.SetFloat("u_lastLayer", (float)last);
+        Mat4 invViewProj = Mat4::Inverse(proj * view);
+        m_godray.SetMat4("u_invViewProj", invViewProj.x);
+        m_godray.SetVec3("u_cameraPos", cameraPos.x, cameraPos.y, cameraPos.z);
+        m_godray.SetVec3("u_lightDir", m_lightDir.x, m_lightDir.y, m_lightDir.z);
+        m_godray.SetVec3("u_lightColor", 1.0f, 0.92f, 0.78f);
+        m_godray.SetVec4("u_params", 24.f, 1.4f, 1.10f, 900.f);
+        m_godray.SetFloat("u_asymmetry", 0.7f);
+        gl::Renderer::DrawFullscreenTriangle();
+        colorSrc = otherTexture(colorSrc);
+    }
+
+    if (m_bloom_enabled)
+    {
+        // 1) bright-pass extract, full-res source into level 0
+        m_bloomFbo[0].Bind();
+        gl::Renderer::Viewport(0, 0, m_bloomMipW[0], m_bloomMipH[0]);
+        m_bloomExtract.Bind();
+        const_cast<gl::Texture*>(colorSrc)->Bind(0);
+        m_bloomExtract.SetFloat("u_threshold", m_bloomThreshold);
+        m_bloomExtract.SetFloat("u_exposure", m_exposure);
+        gl::Renderer::DrawFullscreenTriangle();
+
+        // 2) downsample the rest of the chain, level i-1 -> level i
+        m_bloomDownsample.Bind();
+        for (int i = 1; i < kBloomMips; ++i)
+        {
+            m_bloomFbo[i].Bind();
+            gl::Renderer::Viewport(0, 0, m_bloomMipW[i], m_bloomMipH[i]);
+            m_bloomColor[i - 1].Bind(0);
+            gl::Renderer::DrawFullscreenTriangle();
+        }
+
+        // 3) blur each level in place (horizontal into the scratch
+        // buffer, vertical back into m_bloomColor[i]) — small-radius
+        // taps, but each level is already a fraction of the size of
+        // the one before, so the same taps cover proportionally more
+        // of the image the smaller the level gets
+        m_bloomBlur.Bind();
+        for (int i = 0; i < kBloomMips; ++i)
+        {
+            int mw = m_bloomMipW[i], mh = m_bloomMipH[i];
+            gl::Renderer::Viewport(0, 0, mw, mh);
+
+            m_bloomBlurFbo[i].Bind();
+            m_bloomColor[i].Bind(0);
+            m_bloomBlur.SetVec2("u_texelSize", 1.f / (float)mw, 0.f);
+            gl::Renderer::DrawFullscreenTriangle();
+
+            m_bloomFbo[i].Bind();
+            m_bloomBlurColor[i].Bind(0);
+            m_bloomBlur.SetVec2("u_texelSize", 0.f, 1.f / (float)mh);
+            gl::Renderer::DrawFullscreenTriangle();
+        }
+
+        // 4) upsample-add smallest to largest — each add samples the
+        // smaller (already-combined) level at the bigger level's UVs,
+        // which is a free bilinear upsample, into the scratch buffer
+        // that level's blur pass just finished using
+        m_bloomUpsample.Bind();
+        const gl::Texture* accum = &m_bloomColor[kBloomMips - 1];
+        for (int i = kBloomMips - 2; i >= 0; --i)
+        {
+            m_bloomBlurFbo[i].Bind();
+            gl::Renderer::Viewport(0, 0, m_bloomMipW[i], m_bloomMipH[i]);
+            m_bloomColor[i].Bind(0);
+            const_cast<gl::Texture*>(accum)->Bind(1);
+            gl::Renderer::DrawFullscreenTriangle();
+            accum = &m_bloomBlurColor[i];
+        }
+
+        // 5) additive composite back onto the full-res color chain
+        gl::FrameBuffer* dst = otherTarget(colorSrc);
+        dst->Bind();
+        gl::Renderer::Viewport(0, 0, viewport_w, viewport_h);
+        m_bloomComposite.Bind();
+        const_cast<gl::Texture*>(colorSrc)->Bind(0);
+        const_cast<gl::Texture*>(accum)->Bind(1);
+        m_bloomComposite.SetFloat("u_intensity", m_bloomIntensity);
+        gl::Renderer::DrawFullscreenTriangle();
+        colorSrc = otherTexture(colorSrc);
+    }
+
+    // filmic tonemap into finalTarget — null means the screen, offset+
+    // scaled by render_fit()'s rect if in effect (same as draw_view()'s own
+    // screen-target branch); a real target just gets the plain full rect.
+    if (finalTarget)
+    {
+        // the main pass wrote depth into m_hdrFbo, not finalTarget — copy it
+        // over so debug lines drawn on top of finalTarget after this call
+        // (grid, gizmos, selection bounds) depth-test against real geometry
+        // instead of whatever was left in finalTarget's depth attachment
+        gl::Renderer::BlitFramebuffer(m_hdrFbo, finalTarget, viewport_w, viewport_h, false, true, false);
+        gl::Renderer::Viewport(0, 0, viewport_w, viewport_h);
+    }
+    else
+    {
+        gl::Renderer::BindScreen();
+        gl::Renderer::Viewport(m_outputX, m_outputY, m_outputW > 0 ? m_outputW : viewport_w,
+                               m_outputH > 0 ? m_outputH : viewport_h);
+    }
+    m_tonemap.Bind();
+    const_cast<gl::Texture*>(colorSrc)->Bind(0);
+    m_tonemap.SetFloat("u_exposure", m_exposure);
+    gl::Renderer::DrawFullscreenTriangle();
+    gl::Renderer::SetDepthTest(true);
+}
+
+void SceneRenderer::draw_view_post(Scene& scene, const RenderView& v)
+{
+    bool post = m_post_enabled && ensure_post_targets(v.w, v.h);
+    if (!post)
+    {
+        draw_view(scene, v);
+        return;
+    }
+
+    RenderView hdrView = v;
+    hdrView.target = &m_hdrFbo;
+    draw_view(scene, hdrView);
+
+    run_post_chain(v.w, v.h, v.view, v.proj, v.cam_pos, v.target);
 }
 
 // semi-transparent panel with the frame's RenderStats, drawn with the 2D
@@ -2476,7 +2515,7 @@ void SceneRenderer::draw_stats(int viewport_w, int viewport_h)
 // wireframe sphere at every light's world position (radius = range for
 // point/spot; a fixed small marker for anything else) — see where a light
 // actually sits instead of guessing from the lit result on surfaces
-void SceneRenderer::draw_light_gizmos(const Mat4& viewProj)
+void SceneRenderer::draw_light_gizmos(const Mat4& viewProj, const Vec3& camRight, const Vec3& camUp)
 {
     if (m_lights.empty()) return;
     if (!m_gizmoBatchReady)
@@ -2494,21 +2533,72 @@ void SceneRenderer::draw_light_gizmos(const Mat4& viewProj)
     m_gizmoBatch.LoadIdentity();
     m_gizmoBatch.SetMode(gl::RenderPrimitive::LINES);
 
+    auto circle = [&](const Vec3& center, const Vec3& axisA, const Vec3& axisB, float radius) {
+        const int kSegments = 24;
+        Vec3 prev = center + axisA * radius;
+        for (int i = 1; i <= kSegments; ++i)
+        {
+            float a = (float)i / (float)kSegments * 2.f * 3.14159265f;
+            Vec3 next = center + (axisA * cosf(a) + axisB * sinf(a)) * radius;
+            m_gizmoBatch.Vertex3(prev.x, prev.y, prev.z);
+            m_gizmoBatch.Vertex3(next.x, next.y, next.z);
+            prev = next;
+        }
+    };
+
     for (LightNode* light : m_lights)
     {
-        Vec3 p = light->get_global_position();
-        float range = 0.4f;
-        if (PointLight* pt = light->as<PointLight>())
-            range = pt->range;
-        else if (SpotLight* sp = light->as<SpotLight>())
-            range = sp->range;
-
         gl::u8 r = (gl::u8)(light->color.x * 255.f), g = (gl::u8)(light->color.y * 255.f),
                b = (gl::u8)(light->color.z * 255.f);
-        m_gizmoBatch.SetColor(r, g, b, 255);
-        m_gizmoBatch.SphereWire(p.x, p.y, p.z, range * 0.05f); // small marker at the light itself
-        m_gizmoBatch.SetColor(r, g, b, 90);
-        m_gizmoBatch.SphereWire(p.x, p.y, p.z, range); // full range, dim
+
+        if (PointLight* pt = light->as<PointLight>())
+        {
+            Vec3 p = light->get_global_position();
+            m_gizmoBatch.SetColor(r, g, b, 130);
+            circle(p, Vec3(1.f, 0.f, 0.f), Vec3(0.f, 1.f, 0.f), pt->range); // XY
+            circle(p, Vec3(1.f, 0.f, 0.f), Vec3(0.f, 0.f, 1.f), pt->range); // XZ
+            circle(p, Vec3(0.f, 1.f, 0.f), Vec3(0.f, 0.f, 1.f), pt->range); // YZ
+
+            // small screen-facing cross at the light itself — visible/
+            // pickable from any angle without needing an icon texture
+            m_gizmoBatch.SetColor(r, g, b, 255);
+            float s = 0.15f;
+            Vec3 h0 = p - camRight * s, h1 = p + camRight * s;
+            Vec3 v0 = p - camUp * s, v1 = p + camUp * s;
+            m_gizmoBatch.Vertex3(h0.x, h0.y, h0.z);
+            m_gizmoBatch.Vertex3(h1.x, h1.y, h1.z);
+            m_gizmoBatch.Vertex3(v0.x, v0.y, v0.z);
+            m_gizmoBatch.Vertex3(v1.x, v1.y, v1.z);
+        }
+        else if (SpotLight* sp = light->as<SpotLight>())
+        {
+            // cone along local -Z: apex at the light, base circle at `range`,
+            // radius set by the OUTER half-angle (the falloff edge)
+            m_gizmoBatch.SetColor(r, g, b, 160);
+            const int kSegments = 16;
+            Mat4 world = light->get_world_matrix();
+            Vec3 apex = world * Vec3(0.f, 0.f, 0.f);
+            float baseRadius = sp->range * tanf(sp->outer_angle);
+
+            Vec3 ring[kSegments];
+            for (int i = 0; i < kSegments; ++i)
+            {
+                float a = (float)i / (float)kSegments * 2.f * 3.14159265f;
+                ring[i] = world * Vec3(cosf(a) * baseRadius, sinf(a) * baseRadius, -sp->range);
+            }
+            for (int i = 0; i < kSegments; ++i)
+            {
+                const Vec3& a = ring[i];
+                const Vec3& next = ring[(i + 1) % kSegments];
+                m_gizmoBatch.Vertex3(a.x, a.y, a.z);
+                m_gizmoBatch.Vertex3(next.x, next.y, next.z);
+                if (i % 4 == 0) // a handful of spokes back to the apex, not all 16 (too busy)
+                {
+                    m_gizmoBatch.Vertex3(apex.x, apex.y, apex.z);
+                    m_gizmoBatch.Vertex3(a.x, a.y, a.z);
+                }
+            }
+        }
     }
 
     m_gizmoBatch.Render();
@@ -2542,6 +2632,12 @@ void SceneRenderer::draw_wire_sphere(Camera3D& camera, const Vec3& center, float
 void SceneRenderer::draw_wire_box(Camera3D& camera, const Vec3& center, const Vec3& halfExtent,
                                   gl::u8 r, gl::u8 g, gl::u8 b, gl::u8 a)
 {
+    draw_wire_box(camera.get_view_projection(), center, halfExtent, r, g, b, a);
+}
+
+void SceneRenderer::draw_wire_box(const Mat4& viewProj, const Vec3& center, const Vec3& halfExtent,
+                                  gl::u8 r, gl::u8 g, gl::u8 b, gl::u8 a)
+{
     if (!m_gizmoBatchReady)
     {
         if (!m_gizmoBatch.Init()) return;
@@ -2554,7 +2650,6 @@ void SceneRenderer::draw_wire_box(Camera3D& camera, const Vec3& center, const Ve
     gl::Renderer::SetBlend(a < 255);
     if (a < 255) gl::Renderer::SetBlendFactors(gl::BlendFactor::SRC_ALPHA, gl::BlendFactor::ONE_MINUS_SRC_ALPHA);
 
-    Mat4 viewProj = camera.get_view_projection();
     m_gizmoBatch.SetProjection(viewProj.x);
     m_gizmoBatch.LoadIdentity();
     m_gizmoBatch.SetMode(gl::RenderPrimitive::LINES);
@@ -2599,6 +2694,79 @@ void SceneRenderer::draw_world_text(Camera3D& camera, const Vec3& worldPos, cons
 
     gl::Renderer::SetBlend(false);
     gl::Renderer::SetDepthTest(true);
+}
+
+void SceneRenderer::draw_grid(const Mat4& viewProj, float size, float step, gl::u8 r, gl::u8 g, gl::u8 b,
+                              gl::u8 a)
+{
+    if (!m_gizmoBatchReady)
+    {
+        if (!m_gizmoBatch.Init()) return;
+        m_gizmoBatchReady = true;
+    }
+
+    gl::Renderer::SetDepthTest(true);
+    gl::Renderer::SetDepthWrite(false);
+    gl::Renderer::SetCull(gl::CullMode::NONE);
+    gl::Renderer::SetBlend(a < 255);
+    if (a < 255) gl::Renderer::SetBlendFactors(gl::BlendFactor::SRC_ALPHA, gl::BlendFactor::ONE_MINUS_SRC_ALPHA);
+
+    m_gizmoBatch.SetProjection(viewProj.x);
+    m_gizmoBatch.LoadIdentity();
+    m_gizmoBatch.SetMode(gl::RenderPrimitive::LINES);
+    m_gizmoBatch.SetColor(r, g, b, a);
+    m_gizmoBatch.Grid3D(size, step);
+    m_gizmoBatch.Render();
+
+    gl::Renderer::SetBlend(false);
+    gl::Renderer::SetDepthWrite(true);
+}
+
+void SceneRenderer::draw_camera_frustum(const Mat4& viewProj, const Mat4& camWorld, float fovDeg, float aspect,
+                                        float nearD, float farD, gl::u8 r, gl::u8 g, gl::u8 b, gl::u8 a)
+{
+    if (!m_gizmoBatchReady)
+    {
+        if (!m_gizmoBatch.Init()) return;
+        m_gizmoBatchReady = true;
+    }
+
+    float tanHalf = tanf(fovDeg * (3.14159265f / 360.f));
+    float nh = tanHalf * nearD, nw = nh * aspect;
+    float fh = tanHalf * farD, fw = fh * aspect;
+
+    // camera looks down local -Z, matching Camera3D::get_view_matrix()
+    Vec3 local[8] = {
+        Vec3(-nw, -nh, -nearD), Vec3(nw, -nh, -nearD), Vec3(nw, nh, -nearD), Vec3(-nw, nh, -nearD),
+        Vec3(-fw, -fh, -farD),  Vec3(fw, -fh, -farD),  Vec3(fw, fh, -farD),  Vec3(-fw, fh, -farD),
+    };
+    Vec3 world[8];
+    for (int i = 0; i < 8; ++i)
+        world[i] = camWorld * local[i];
+
+    gl::Renderer::SetDepthTest(true);
+    gl::Renderer::SetDepthWrite(false);
+    gl::Renderer::SetCull(gl::CullMode::NONE);
+    gl::Renderer::SetBlend(a < 255);
+    if (a < 255) gl::Renderer::SetBlendFactors(gl::BlendFactor::SRC_ALPHA, gl::BlendFactor::ONE_MINUS_SRC_ALPHA);
+
+    m_gizmoBatch.SetProjection(viewProj.x);
+    m_gizmoBatch.LoadIdentity();
+    m_gizmoBatch.SetMode(gl::RenderPrimitive::LINES);
+    m_gizmoBatch.SetColor(r, g, b, a);
+
+    auto edge = [&](int i0, int i1) {
+        m_gizmoBatch.Vertex3(world[i0].x, world[i0].y, world[i0].z);
+        m_gizmoBatch.Vertex3(world[i1].x, world[i1].y, world[i1].z);
+    };
+    edge(0, 1); edge(1, 2); edge(2, 3); edge(3, 0); // near rect
+    edge(4, 5); edge(5, 6); edge(6, 7); edge(7, 4); // far rect
+    edge(0, 4); edge(1, 5); edge(2, 6); edge(3, 7); // connectors
+
+    m_gizmoBatch.Render();
+
+    gl::Renderer::SetBlend(false);
+    gl::Renderer::SetDepthWrite(true);
 }
 
 void SceneRenderer::collect_octree_bounds(const SceneOctreeNode* node,

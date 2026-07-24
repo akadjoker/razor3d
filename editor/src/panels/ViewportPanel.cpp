@@ -6,7 +6,47 @@
 #include <ImGuizmo.h>
 #include <IconsMaterialDesignIcons.h>
 #include <scene/Node3D.hpp>
+#include <scene/MeshInstance.hpp>
 #include <cmath>
+#include <cfloat>
+
+namespace
+{
+void ScreenToRay(const Mat4& view, const Mat4& proj, float px, float py, int w, int h, Vec3& outOrigin,
+                 Vec3& outDir)
+{
+    float nx = 2.f * px / (float)w - 1.f;
+    float ny = 1.f - 2.f * py / (float)h;
+    Mat4 inv = Mat4::Inverse(proj * view);
+
+    Vec4 nearP = inv * Vec4(nx, ny, -1.f, 1.f);
+    Vec4 farP = inv * Vec4(nx, ny, 1.f, 1.f);
+    if (fabsf(nearP.w) > 1e-9f) nearP = nearP * (1.f / nearP.w);
+    if (fabsf(farP.w) > 1e-9f) farP = farP * (1.f / farP.w);
+
+    outOrigin = Vec3(nearP.x, nearP.y, nearP.z);
+    outDir = (Vec3(farP.x, farP.y, farP.z) - outOrigin).normalized();
+}
+
+void PickNodeRec(Node* node, const Vec3& origin, const Vec3& dir, float& bestT, Node*& bestNode)
+{
+    if (MeshInstance* mi = node->as<MeshInstance>())
+    {
+        if (mi->visible && mi->get_mesh())
+        {
+            BoundingBox wb = BoundingBox::TransformBoundingBox(mi->get_mesh()->bounds(), mi->get_world_matrix());
+            float t = wb.intersects_ray(origin, dir);
+            if (t >= 0.f && t < bestT)
+            {
+                bestT = t;
+                bestNode = node;
+            }
+        }
+    }
+    for (Node* child : node->get_children())
+        PickNodeRec(child, origin, dir, bestT, bestNode);
+}
+} // namespace
 
 // Undoable node transform edit — raised once per gizmo drag (on release,
 // not per-frame: dragging the gizmo for 40 frames should be ONE undo step,
@@ -30,7 +70,10 @@ struct TransformCommand : EditorCommand
 
 ViewportPanel::ViewportPanel(Editor* editor) : EditorPanel("Viewport", editor)
 {
-    m_depthTex.LoadDepth(1, 1);
+    // DEPTH24 to match SceneRenderer's m_hdrDepth format — the post-process
+    // path blits depth from there into this target, and glBlitFramebuffer
+    // requires matching depth formats or it silently no-ops
+    m_depthTex.LoadDepth(1, 1, gl::TextureFormat::DEPTH24);
     m_colorTex.Load2D(nullptr, 1, 1, gl::TextureFormat::RGBA8);
     m_fbo.AttachTexture(m_colorTex, gl::Attachment::COLOR0);
     m_fbo.AttachTexture(m_depthTex, gl::Attachment::DEPTH);
@@ -46,7 +89,7 @@ void ViewportPanel::EnsureTarget(int w, int h)
     m_targetW = w;
     m_targetH = h;
     m_colorTex.Load2D(nullptr, w, h, gl::TextureFormat::RGBA8);
-    m_depthTex.LoadDepth(w, h);
+    m_depthTex.LoadDepth(w, h, gl::TextureFormat::DEPTH24);
     m_fbo.AttachTexture(m_colorTex, gl::Attachment::COLOR0);
     m_fbo.AttachTexture(m_depthTex, gl::Attachment::DEPTH);
 }
@@ -70,6 +113,25 @@ void ViewportPanel::DrawToolbar()
     if (isScale) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
     if (ImGui::Button(ICON_MDI_ARROW_EXPAND_ALL)) m_gizmoOperation = ImGuizmo::SCALE;
     if (isScale) ImGui::PopStyleColor();
+    ImGui::SameLine();
+
+    bool snapWasOn = m_snapEnabled;
+    if (snapWasOn) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+    if (ImGui::Button(ICON_MDI_MAGNET)) m_snapEnabled = !m_snapEnabled;
+    if (snapWasOn) ImGui::PopStyleColor();
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Snap");
+    ImGui::SameLine();
+
+    bool gridWasOn = m_showGrid;
+    if (gridWasOn) ImGui::PushStyleColor(ImGuiCol_Button, ImGui::GetStyleColorVec4(ImGuiCol_ButtonActive));
+    if (ImGui::Button(ICON_MDI_GRID)) m_showGrid = !m_showGrid;
+    if (gridWasOn) ImGui::PopStyleColor();
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Grid");
+    ImGui::SameLine();
+
+    if (ImGui::Button(m_is2D ? "2D" : "3D")) m_is2D = !m_is2D;
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Toggle 2D/3D view");
+
     ImGui::Separator();
 }
 
@@ -84,10 +146,10 @@ void ViewportPanel::UpdateFlyCamera(float dt)
     Vec3 fwdBefore(sinf(m_camYaw) * cosf(m_camPitch), sinf(m_camPitch), -cosf(m_camYaw) * cosf(m_camPitch));
     Vec3 pivot = m_camPos + fwdBefore * m_orbitDistance;
 
-    if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) m_looking = true;
+    if (hovered && !m_is2D && ImGui::IsMouseClicked(ImGuiMouseButton_Right)) m_looking = true;
     if (ImGui::IsMouseReleased(ImGuiMouseButton_Right)) m_looking = false;
 
-    if (hovered && io.KeyAlt && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) m_orbiting = true;
+    if (hovered && !m_is2D && io.KeyAlt && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) m_orbiting = true;
     if (ImGui::IsMouseReleased(ImGuiMouseButton_Left)) m_orbiting = false;
 
     if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Middle)) m_panning = true;
@@ -163,11 +225,35 @@ void ViewportPanel::OnImGui()
 
         UpdateFlyCamera(ImGui::GetIO().DeltaTime);
 
-        Vec3 fwd(sinf(m_camYaw) * cosf(m_camPitch), sinf(m_camPitch), -cosf(m_camYaw) * cosf(m_camPitch));
-        Mat4 view = Mat4::LookAt(m_camPos, m_camPos + fwd, Vec3(0.f, 1.f, 0.f));
-        // Mat4::Perspective takes fovY in DEGREES (does its own Pi/360
-        // conversion internally, see Math.hpp) — m_camFov already is one.
-        Mat4 proj = Mat4::Perspective((double)m_camFov, (double)w / (double)h, 0.05, 1000.0);
+        Vec3 fwd, up;
+        Mat4 view, proj;
+        if (m_is2D)
+        {
+            // straight down, "north" (-Z) pinned to screen-up — a regular
+            // LookAt/Perspective pair degenerates here (fwd parallel to the
+            // default up vector), hence the explicit up and an ortho proj
+            fwd = Vec3(0.f, -1.f, 0.f);
+            up = Vec3(0.f, 0.f, -1.f);
+            view = Mat4::LookAt(m_camPos, m_camPos + fwd, up);
+            float halfH = m_orbitDistance, halfW = halfH * (float)w / (float)h;
+            proj = Mat4::Ortho(-halfW, halfW, -halfH, halfH, 0.05f, 1000.f);
+        }
+        else
+        {
+            fwd = Vec3(sinf(m_camYaw) * cosf(m_camPitch), sinf(m_camPitch), -cosf(m_camYaw) * cosf(m_camPitch));
+            up = Vec3(0.f, 1.f, 0.f);
+            view = Mat4::LookAt(m_camPos, m_camPos + fwd, up);
+            // Mat4::Perspective takes fovY in DEGREES (does its own Pi/360
+            // conversion internally, see Math.hpp) — m_camFov already is one.
+            proj = Mat4::Perspective((double)m_camFov, (double)w / (double)h, 0.05, 1000.0);
+        }
+
+        m_shadowCamera.set_position(m_camPos);
+        m_shadowCamera.look_at(m_camPos + fwd, up);
+        m_shadowCamera.set_perspective(m_camFov, 0.05f, 1000.f);
+        m_shadowCamera.set_aspect((float)w / (float)h);
+        m_editor->renderer().draw_shadow_views(m_editor->scene(), &m_shadowCamera);
+        m_editor->renderer().update_lights(m_editor->scene());
 
         SceneRenderer::RenderView rv;
         rv.view = view;
@@ -176,7 +262,28 @@ void ViewportPanel::OnImGui()
         rv.w = w;
         rv.h = h;
         rv.cam_pos = m_camPos;
-        m_editor->renderer().draw_view(m_editor->scene(), rv);
+        m_editor->renderer().draw_view_post(m_editor->scene(), rv);
+
+        if (m_showGrid) m_editor->renderer().draw_grid(proj * view);
+        m_editor->renderer().draw_light_gizmos(proj * view, Vec3::Cross(fwd, up).normalized(), up);
+
+        if (Node* selNodeForBounds = m_editor->selected())
+        {
+            if (MeshInstance* mi = selNodeForBounds->as<MeshInstance>())
+            {
+                if (mi->get_mesh())
+                {
+                    BoundingBox wb = BoundingBox::TransformBoundingBox(mi->get_mesh()->bounds(), mi->get_world_matrix());
+                    m_editor->renderer().draw_wire_box(proj * view, wb.center(), (wb.max - wb.min) * 0.5f);
+                }
+            }
+            else if (Camera3D* cam = selNodeForBounds->as<Camera3D>())
+            {
+                m_editor->renderer().draw_camera_frustum(proj * view, cam->get_world_matrix(), cam->get_fov(),
+                                                         cam->get_aspect(), cam->get_near(), cam->get_far());
+            }
+        }
+
         // draw_view() leaves m_fbo bound (it's normally one of several
         // views render() chains before a final target=nullptr main view
         // rebinds the screen — this panel's call is the only one, so
@@ -192,6 +299,20 @@ void ViewportPanel::OnImGui()
         gl::Renderer::Viewport(0, 0, windowW, windowH);
 
         ImGui::Image((ImTextureID)(intptr_t)m_colorTex.GetHandle(), avail, ImVec2(0, 1), ImVec2(1, 0));
+        bool imageHovered = ImGui::IsItemHovered();
+
+        // FPS overlay, top-right corner of the image — ImGui's own rolling
+        // average (io.Framerate), not a per-frame 1/dt (too jittery to read)
+        {
+            ImVec2 imgTopLeft = ImGui::GetItemRectMin();
+            char fpsText[32];
+            snprintf(fpsText, sizeof(fpsText), "%.0f FPS", ImGui::GetIO().Framerate);
+            ImVec2 textSize = ImGui::CalcTextSize(fpsText);
+            ImVec2 pos(imgTopLeft.x + avail.x - textSize.x - 8.f, imgTopLeft.y + 4.f);
+            ImDrawList* dl = ImGui::GetWindowDrawList();
+            dl->AddText(ImVec2(pos.x + 1, pos.y + 1), IM_COL32(0, 0, 0, 200), fpsText);
+            dl->AddText(pos, IM_COL32(255, 255, 255, 255), fpsText);
+        }
 
         // gizmo overlay, drawn over the image we just placed
         ImGuizmo::SetDrawlist();
@@ -212,8 +333,13 @@ void ViewportPanel::OnImGui()
             // identity parentWorld, so this still degrades to the trivial
             // case correctly — not a separate code path.
             Mat4 world = sel->get_world_matrix();
+            float snapValues[3] = {m_snapTranslate, m_snapTranslate, m_snapTranslate};
+            if (m_gizmoOperation == ImGuizmo::ROTATE) snapValues[0] = snapValues[1] = snapValues[2] = m_snapRotateDeg;
+            else if (m_gizmoOperation == ImGuizmo::SCALE)
+                snapValues[0] = snapValues[1] = snapValues[2] = m_snapScale;
             bool changed = ImGuizmo::Manipulate(view.x, proj.x, (ImGuizmo::OPERATION)m_gizmoOperation,
-                                                ImGuizmo::LOCAL, world.x);
+                                                ImGuizmo::LOCAL, world.x, nullptr,
+                                                m_snapEnabled ? snapValues : nullptr);
             bool using_now = ImGuizmo::IsUsing();
             if (using_now && !m_gizmoWasUsing)
             {
@@ -249,6 +375,19 @@ void ViewportPanel::OnImGui()
                 m_editor->commands().Execute(cmd);
             }
             m_gizmoWasUsing = using_now;
+        }
+
+        if (imageHovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !ImGui::GetIO().KeyAlt &&
+            !ImGuizmo::IsOver() && !ImGuizmo::IsUsing())
+        {
+            ImVec2 mouse = ImGui::GetMousePos();
+            Vec3 rayOrigin, rayDir;
+            ScreenToRay(view, proj, mouse.x - imgPos.x, mouse.y - imgPos.y, w, h, rayOrigin, rayDir);
+
+            float bestT = FLT_MAX;
+            Node* bestNode = nullptr;
+            PickNodeRec(&m_editor->scene().root(), rayOrigin, rayDir, bestT, bestNode);
+            m_editor->set_selected(bestNode);
         }
     }
 

@@ -4,14 +4,7 @@
 
 class Editor;
 
-// Base class every dockable panel inherits — mirrors tmp/Editor/Source's
-// own EditorPanel.h (the Lumos editor reference), trimmed to what this
-// editor actually needs. A panel owns ALL of its own immediate-mode state
-// (member variables, each with a one-line comment) and ALL of its own
-// ImGui calls — Editor.cpp never draws panel-specific widgets itself, it
-// only loops over panels calling OnImGui(). See the plan's "code
-// organization rule": no ImGui state as locals/statics inside a draw
-// function, no panel logic inlined into Editor's frame loop.
+
 class EditorPanel
 {
 public:

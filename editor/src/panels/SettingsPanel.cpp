@@ -1,21 +1,10 @@
 #include "SettingsPanel.hpp"
 #include "../Editor.hpp"
 #include <imgui.h>
-#include <imgui_stdlib.h>
 
 SettingsPanel::SettingsPanel(Editor* editor) : EditorPanel("Settings", editor)
 {
-    Apply(); // push defaults onto the renderer so it matches what's shown here from frame 1
-}
-
-void SettingsPanel::Apply()
-{
-    SceneRenderer& r = m_editor->renderer();
-    r.set_sky_enabled(m_settings.sky_enabled);
-    r.set_light_dir(TimeOfDayToLightDir(m_settings.time_of_day));
-    r.set_ambient_color(m_settings.ambient_color);
-    r.set_shadows_active(m_settings.shadows_active);
-    r.set_shadow_normal_bias(m_settings.shadow_normal_bias);
+    editor->ApplySceneSettings(); // push defaults onto the renderer so it matches what's shown here from frame 1
 }
 
 void SettingsPanel::OnImGui()
@@ -26,34 +15,55 @@ void SettingsPanel::OnImGui()
         return;
     }
 
+    ProjectSettings& settings = m_editor->scene_settings();
     bool changed = false;
 
-    ImGui::TextUnformatted("Sky");
-    ImGui::Separator();
-    changed |= ImGui::Checkbox("Sky Enabled", &m_settings.sky_enabled);
-    changed |= ImGui::SliderFloat("Time of Day", &m_settings.time_of_day, 0.f, 24.f, "%.1fh");
-    changed |= ImGui::ColorEdit3("Ambient Color", &m_settings.ambient_color.x,
-                                 ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_PickerHueWheel);
-
-    ImGui::Spacing();
-    ImGui::TextUnformatted("Shadows");
-    ImGui::Separator();
-    changed |= ImGui::Checkbox("Shadows Active", &m_settings.shadows_active);
-    changed |= ImGui::SliderFloat("Normal Bias", &m_settings.shadow_normal_bias, 0.f, 0.5f);
-
-    if (changed) Apply();
-
-    ImGui::Spacing();
-    ImGui::TextUnformatted("Project File");
-    ImGui::Separator();
-    ImGui::InputText("Path", m_pathBuf, sizeof(m_pathBuf));
-    ImGui::SameLine();
-    if (ImGui::Button("Save")) m_settings.Save(m_pathBuf);
-    ImGui::SameLine();
-    if (ImGui::Button("Load"))
+    if (ImGui::CollapsingHeader("Sky", ImGuiTreeNodeFlags_DefaultOpen))
     {
-        if (m_settings.Load(m_pathBuf)) Apply();
+        changed |= ImGui::Checkbox("Sky Enabled", &settings.sky_enabled);
+        changed |= ImGui::SliderFloat("Time of Day", &settings.time_of_day, 0.f, 24.f, "%.1fh");
+        changed |= ImGui::ColorEdit3("Ambient Color", &settings.ambient_color.x,
+                                     ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_PickerHueWheel);
     }
+
+    if (ImGui::CollapsingHeader("Shadows"))
+    {
+        changed |= ImGui::Checkbox("Shadows Active", &settings.shadows_active);
+        changed |= ImGui::SliderFloat("Normal Bias", &settings.shadow_normal_bias, 0.f, 0.5f);
+        changed |= ImGui::SliderInt("Cascades", &settings.shadow_cascades, 1, 4);
+        static const int kResolutions[] = {512, 1024, 2048, 4096};
+        static const char* kResolutionLabels[] = {"512", "1024", "2048", "4096"};
+        int resIndex = 2;
+        for (int i = 0; i < 4; ++i)
+            if (kResolutions[i] == settings.shadow_resolution) resIndex = i;
+        if (ImGui::Combo("Resolution", &resIndex, kResolutionLabels, 4))
+        {
+            settings.shadow_resolution = kResolutions[resIndex];
+            changed = true;
+        }
+        changed |= ImGui::SliderFloat("Distance", &settings.shadow_distance, 10.f, 1000.f, "%.0f");
+    }
+
+    if (ImGui::CollapsingHeader("Post Process"))
+    {
+        ImGui::TextDisabled("Screen render() path only — not visible in the Viewport/Game panels yet");
+        changed |= ImGui::Checkbox("SSAO", &settings.ssao_enabled);
+        changed |= ImGui::SliderFloat("SSAO Radius", &settings.ssao_radius, 0.05f, 3.f);
+        changed |= ImGui::SliderFloat("SSAO Strength", &settings.ssao_strength, 0.f, 2.f);
+        changed |= ImGui::Checkbox("Bloom", &settings.bloom_enabled);
+        changed |= ImGui::SliderFloat("Bloom Threshold", &settings.bloom_threshold, 0.f, 4.f);
+        changed |= ImGui::SliderFloat("Bloom Intensity", &settings.bloom_intensity, 0.f, 2.f);
+        changed |= ImGui::Checkbox("Godrays", &settings.godrays_enabled);
+    }
+
+    ImGui::Spacing();
+    if (ImGui::Button("Reset to Defaults"))
+    {
+        settings = ProjectSettings();
+        changed = true;
+    }
+
+    if (changed) m_editor->ApplySceneSettings();
 
     ImGui::End();
 }

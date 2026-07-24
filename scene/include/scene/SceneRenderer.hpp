@@ -254,6 +254,9 @@ public:
     // doesn't fit the shape.
     void draw_wire_box(Camera3D& camera, const Vec3& center, const Vec3& halfExtent, gl::u8 r = 60,
                        gl::u8 g = 220, gl::u8 b = 255, gl::u8 a = 255);
+    // Same, for callers with no Camera3D node (e.g. an editor viewport's own fly camera).
+    void draw_wire_box(const Mat4& viewProj, const Vec3& center, const Vec3& halfExtent, gl::u8 r = 60,
+                       gl::u8 g = 220, gl::u8 b = 255, gl::u8 a = 255);
 
     // A "3D label": projects `worldPos` through the camera and draws 2D
     // text there with the same embedded-font batch draw_stats() uses (no
@@ -265,9 +268,20 @@ public:
                          int viewport_h, float size = 14.f, gl::u8 r = 255, gl::u8 g = 255,
                          gl::u8 b = 255, gl::u8 a = 255);
 
+    // Ground reference grid on the XZ plane, centered at the origin —
+    // editor-only affordance (size = full width/depth, step = cell size).
+    void draw_grid(const Mat4& viewProj, float size = 40.f, float step = 1.f, gl::u8 r = 170, gl::u8 g = 170,
+                   gl::u8 b = 170, gl::u8 a = 200);
+
+    // Wireframe of a perspective camera's view volume — camWorld positions/
+    // orients it (the frustum is built in camera-local space, -Z forward,
+    // then transformed), fovDeg/aspect/nearD/farD match Camera3D's own lens.
+    void draw_camera_frustum(const Mat4& viewProj, const Mat4& camWorld, float fovDeg, float aspect,
+                             float nearD, float farD, gl::u8 r = 255, gl::u8 g = 255, gl::u8 b = 255,
+                             gl::u8 a = 255);
+
 private:
     void draw_stats(int viewport_w, int viewport_h);
-    void draw_light_gizmos(const Mat4& viewProj);
     void draw_octree_debug(const Mat4& viewProj);
     static void collect_octree_bounds(const SceneOctreeNode* node, std::vector<const SceneOctreeNode*>& out);
     void draw_mesh_bounds_debug(Node& root, const Mat4& viewProj);
@@ -299,10 +313,55 @@ public:
 
     void draw_view(Scene& scene, const RenderView& v);
 
+    // Same as draw_view(), but also runs the SSAO/Godrays/Bloom/Tonemap
+    // chain (whichever of those enable_post()/set_*_enabled turned on) —
+    // the "full render() quality" version of draw_view() for a caller with
+    // its own camera. render()'s screen path composites this chain onto
+    // the screen; this composites onto v.target instead (still "screen" if
+    // v.target is null). Doesn't include render()'s OTHER extra draws
+    // (water/mirror reflections, grass, trees, particles, lens flares) —
+    // main pass + post only. Falls back to a plain draw_view() call if
+    // post-processing isn't enabled or its targets fail to (re)allocate.
+    void draw_view_post(Scene& scene, const RenderView& v);
+
+    // render()'s screen path calls these itself from the scene's active
+    // camera; draw_view() callers (a custom camera, not in the scene tree —
+    // see ViewportPanel) get nothing for free and have to call this first
+    // each frame, or draw_view() just samples whatever shadow map was left
+    // over from the last time SOMETHING called it.
+    void draw_shadow_views(Scene& scene, Camera3D* camera);
+
+    // Same idea as draw_shadow_views() above, for local point/spot lights:
+    // render()'s screen path collects them itself before its main draw_view
+    // call; a draw_view() caller outside that path (ViewportPanel/GamePanel)
+    // has to call this first each frame, or set_light_uniforms() (called
+    // from inside draw_view) uploads whatever was collected last — nothing,
+    // if render() never ran — and every local light is silently a no-op.
+    // shadows=true also (re)builds each light's own shadow map
+    // (draw_light_shadows) — skip it if you don't need local-light shadows
+    // for this view, it's the more expensive half of this call.
+    void update_lights(Scene& scene, bool shadows = true);
+
+    // Per-LightNode marker (from the last update_lights() call), drawn
+    // after draw_view() like draw_wire_box: a point light gets 3 range
+    // circles (XY/XZ/YZ, Unity-style — cheaper and clearer than a full
+    // wireframe sphere) plus a small screen-facing cross at its position
+    // (camRight/camUp orient it — pass the same basis the caller's own
+    // camera uses); a spot light gets a cone instead of the circles.
+    void draw_light_gizmos(const Mat4& viewProj, const Vec3& camRight, const Vec3& camUp);
+
 private:
+    // Reads m_hdrColor (the main pass must already have rendered into
+    // m_hdrFbo — draw_view_post() and render() both do this before calling
+    // in), runs whichever of SSAO/Godrays/Bloom are enabled, tonemaps the
+    // result into finalTarget (null = screen, using m_outputX/Y/W/H's
+    // render_fit() rect if set — same as render()'s own screen path used
+    // to inline).
+    void run_post_chain(int viewport_w, int viewport_h, const Mat4& view, const Mat4& proj,
+                        const Vec3& cameraPos, gl::FrameBuffer* finalTarget);
+
     void draw_ocean_surface(class OceanNode* ocean, const Mat4& view, const Mat4& proj,
                             const Vec3& cameraPos);
-    void draw_shadow_views(Scene& scene, Camera3D* camera);
     void draw_light_shadows(Scene& scene); // point cubemaps + spot maps
     void set_light_uniforms();
     static void collect_lights(Node* node, std::vector<LightNode*>& out);

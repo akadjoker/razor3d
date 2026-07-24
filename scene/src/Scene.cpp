@@ -42,6 +42,19 @@ void Scene::release_gpu()
         m->release_gpu();
 }
 
+void Scene::clear()
+{
+    delete m_root;
+    m_root = new Node("root");
+    for (Mesh* m : m_meshes)
+        delete m;
+    m_meshes.clear();
+    for (Material* m : m_materials)
+        delete m;
+    m_materials.clear();
+    m_active_camera = nullptr;
+}
+
 void Scene::ready()
 {
     m_root->propagate_ready();
@@ -79,16 +92,17 @@ void Scene::collect_cameras_node(Node* node, std::vector<Camera3D*>& out)
         collect_cameras_node(child, out);
 }
 
-void Scene::collect(std::vector<RenderItem>& out, const Frustum* frustum)
+void Scene::collect(std::vector<RenderItem>& out, const Frustum* frustum, bool shadowCastersOnly)
 {
-    collect_node(m_root, out, frustum);
+    collect_node(m_root, out, frustum, shadowCastersOnly);
 }
 
-void Scene::collect(std::vector<RenderItem>& out, const Frustum* frustum, const SceneOctree* octree)
+void Scene::collect(std::vector<RenderItem>& out, const Frustum* frustum, const SceneOctree* octree,
+                    bool shadowCastersOnly)
 {
     if (!frustum || !octree || octree->empty())
     {
-        collect_node(m_root, out, frustum);
+        collect_node(m_root, out, frustum, shadowCastersOnly);
         return;
     }
 
@@ -96,23 +110,29 @@ void Scene::collect(std::vector<RenderItem>& out, const Frustum* frustum, const 
     octree->queryFrustum(*frustum, candidates);
     for (const SceneOctreeEntry& e : candidates)
     {
+        if (!e.instance->visible) continue;
+        if (shadowCastersOnly && !e.instance->cast_shadow) continue;
         if (!frustum->ContainsBox(e.worldBounds)) continue; // precise per-surface test
         collect_surface(e.instance, e.surfaceIndex, out);
     }
 }
 
-void Scene::collect_node(Node* node, std::vector<RenderItem>& out, const Frustum* frustum)
+void Scene::collect_node(Node* node, std::vector<RenderItem>& out, const Frustum* frustum, bool shadowCastersOnly)
 {
+    if (!node->visible) return; // hides the whole subtree, not just this node
+
     MeshInstance* mi = node->as<MeshInstance>();
-    if (mi) collect_instance(mi, out, frustum);
+    if (mi) collect_instance(mi, out, frustum, shadowCastersOnly);
 
     for (Node* child : node->get_children())
-        collect_node(child, out, frustum);
+        collect_node(child, out, frustum, shadowCastersOnly);
 }
 
-void Scene::collect_instance(MeshInstance* mi, std::vector<RenderItem>& out, const Frustum* frustum)
+void Scene::collect_instance(MeshInstance* mi, std::vector<RenderItem>& out, const Frustum* frustum,
+                             bool shadowCastersOnly)
 {
     if (!mi->visible || !mi->get_mesh() || !mi->get_mesh()->is_uploaded()) return;
+    if (shadowCastersOnly && !mi->cast_shadow) return;
 
     Mesh* mesh = mi->get_mesh();
     const Mat4& world = mi->get_world_matrix();
@@ -174,6 +194,7 @@ void Scene::collect_grouped(std::vector<MaterialGroup>& out, const Frustum* frus
     octree->queryFrustum(*frustum, candidates);
     for (const SceneOctreeEntry& e : candidates)
     {
+        if (!e.instance->visible) continue;
         if (!frustum->ContainsBox(e.worldBounds)) continue; // precise per-surface test
         collect_surface_grouped(e.instance, e.surfaceIndex, out, index);
     }
@@ -183,6 +204,8 @@ void Scene::collect_node_grouped(Node* node, std::vector<MaterialGroup>& out,
                                  std::unordered_map<Material*, size_t>& index,
                                  const Frustum* frustum)
 {
+    if (!node->visible) return; // hides the whole subtree, not just this node
+
     MeshInstance* mi = node->as<MeshInstance>();
     if (mi) collect_instance_grouped(mi, out, index, frustum);
 

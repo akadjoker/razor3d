@@ -293,6 +293,15 @@ void ImGuiFileDialog::Cancel()
 
 void ImGuiFileDialog::SelectEntry(const Entry& entry)
 {
+    if (mMode == Mode::ChooseFolder && entry.is_directory)
+    {
+        // a folder row has no other purpose in this mode than to be
+        // browsed into — a single click descends instead of requiring a
+        // double-click the way file rows do
+        OpenEntry(entry);
+        return;
+    }
+
     mSelectedPath = entry.path;
     if (!entry.is_directory && mMode != Mode::ChooseFolder)
     {

@@ -76,6 +76,12 @@ public:
     }
     void release_gpu();
 
+    // Destroys the whole node tree plus every scene-owned Mesh/Material and
+    // starts a fresh empty root — for switching to a different scene without
+    // leaking the previous one's content. GPU objects must already be
+    // released (release_gpu()) before this if the scene had any.
+    void clear();
+
     // ── cameras ──
     // Cameras are ordinary nodes in the tree; the scene tracks which one is
     // the ACTIVE one (the main view). Other cameras stay available for extra
@@ -91,12 +97,15 @@ public:
     // surface's bounds are transformed to world space and tested — surfaces
     // outside the view are skipped (per-surface culling: one huge mesh with
     // many surfaces still culls piecewise). Null frustum = collect everything.
-    void collect(std::vector<RenderItem>& out, const Frustum* frustum = nullptr);
+    // shadowCastersOnly additionally skips any MeshInstance with
+    // cast_shadow == false — pass true from a shadow-map collection pass.
+    void collect(std::vector<RenderItem>& out, const Frustum* frustum = nullptr, bool shadowCastersOnly = false);
 
     // Same as above, but when both frustum and octree are non-null the octree
     // supplies the candidate MeshInstance list instead of walking the whole
     // Node tree — see SceneOctree.hpp. Falls back to the tree walk otherwise.
-    void collect(std::vector<RenderItem>& out, const Frustum* frustum, const SceneOctree* octree);
+    void collect(std::vector<RenderItem>& out, const Frustum* frustum, const SceneOctree* octree,
+                bool shadowCastersOnly = false);
 
     // Same traversal/culling as collect() above, but items land directly in
     // their material's own MaterialGroup as they're discovered — grouping
@@ -111,8 +120,9 @@ public:
     void collect_bsp_entities(std::vector<class BspEntityInstance*>& out);
 
 private:
-    void collect_node(Node* node, std::vector<RenderItem>& out, const Frustum* frustum);
-    void collect_instance(MeshInstance* mi, std::vector<RenderItem>& out, const Frustum* frustum);
+    void collect_node(Node* node, std::vector<RenderItem>& out, const Frustum* frustum, bool shadowCastersOnly);
+    void collect_instance(MeshInstance* mi, std::vector<RenderItem>& out, const Frustum* frustum,
+                          bool shadowCastersOnly);
     void collect_surface(MeshInstance* mi, u32 surfaceIndex, std::vector<RenderItem>& out);
     void collect_cameras_node(Node* node, std::vector<Camera3D*>& out);
 

@@ -3,6 +3,7 @@
 #include <coregl/gl_framebuffer.hpp>
 #include <coregl/gl_texture.hpp>
 #include <scene/Math.hpp>
+#include <scene/Camera3D.hpp>
 #include "../EditorPanel.hpp"
 
 // The 3D viewport — the load-bearing panel. Renders the Editor's Scene into
@@ -39,6 +40,11 @@ private:
     gl::Texture m_depthTex;
     int m_targetW = 0, m_targetH = 0; // current allocated size of m_fbo's attachments; 0 until first OnImGui()
 
+    // never added to the Scene tree — just a Camera3D-shaped holder so the
+    // fly camera's position/orientation/lens can drive
+    // SceneRenderer::draw_shadow_views() each frame (it needs a Camera3D&)
+    Camera3D m_shadowCamera;
+
     // fly camera — plain fields, not a Camera3D scene node: this camera
     // only ever exists for the editor's own eye, never enters the Scene
     Vec3 m_camPos = Vec3(0.f, 3.f, 8.f);
@@ -53,4 +59,13 @@ private:
     int m_gizmoOperation = 0; // ImGuizmo::OPERATION cast to int (TRANSLATE default) — see DrawToolbar/DrawGizmo
     bool m_gizmoWasUsing = false; // last frame's ImGuizmo::IsUsing(), to detect drag-release for undo
     Vec3 m_gizmoDragStartPos, m_gizmoDragStartEuler, m_gizmoDragStartScale; // captured on drag start, for the undo command
+
+    bool m_showGrid = true;
+    bool m_snapEnabled = false;
+    float m_snapTranslate = 1.f, m_snapRotateDeg = 15.f, m_snapScale = 0.1f; // ImGuizmo::Manipulate's snap array, picked by m_gizmoOperation
+
+    // top-down orthographic — pan (middle-drag) + zoom (scroll, reusing
+    // m_orbitDistance as the ortho half-height) still work, WASD/look/orbit
+    // don't (there's no "forward" to fly along when looking straight down)
+    bool m_is2D = false;
 };

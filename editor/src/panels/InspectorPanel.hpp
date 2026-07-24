@@ -19,4 +19,7 @@ public:
 private:
     void DrawTransform(class Node3D* node);
     void DrawMaterial(class MeshInstance* mesh);
+    void DrawMeshFlags(class MeshInstance* mesh);
+    void DrawCamera(class Camera3D* camera);
+    void DrawLight(class LightNode* light);
 };

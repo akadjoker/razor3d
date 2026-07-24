@@ -20,6 +20,7 @@ add_library(scene STATIC
     src/Camera3D.cpp
     src/Scene.cpp
     src/SceneRenderer.cpp
+    src/SceneSerializer.cpp
     src/WaterNode.cpp
     src/MirrorNode.cpp
     src/LightNode.cpp
@@ -77,6 +78,8 @@ add_library(scene STATIC
 target_include_directories(scene
     PUBLIC  ${CMAKE_CURRENT_SOURCE_DIR}/include
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
+    # single-header JSON, used by SceneSerializer.cpp for scene save/load
+    PRIVATE ${CMAKE_SOURCE_DIR}/vendor/nlohmann
 )
 
 # the render-facing parts of the scene layer draw through coregl's public API
