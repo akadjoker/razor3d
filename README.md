@@ -1,103 +1,73 @@
-# core_gl
+# razor3d
 
-Lightweight OpenGL/OpenGL ES abstraction layer -- zero external deps,
-cross-platform (Desktop GL 4.3+ and OpenGL ES 3.1/WebGL2).
-
-A fast, low-level OpenGL render backend in C++11. No dependencies, no exceptions,
-no smart pointers -- plain C-style API over a cached GL state machine. This is
-**not** an engine: it is the backend an engine is built on.
+A node-based, C++11 3D game engine — scene graph, mesh/material system,
+skeletal and morph animation, multi-format mesh loading, procedural geometry,
+VFX nodes, five terrain variants, CSG/volume meshing, behavior controllers,
+BSP levels, and A\* pathfinding, on top of a hand-written OpenGL render
+backend. No exceptions, no smart pointers — raw pointers with explicit
+lifetime, plain-data structs, C-style APIs throughout.
 
 ```cpp
-#include <coregl/gl_core.hpp>
+#include <scene/Scene.hpp>
+#include <scene/SceneRenderer.hpp>
+#include <scene/Node3D.hpp>
+#include <scene/Mesh.hpp>
+#include <scene/MeshInstance.hpp>
+#include <scene/Material.hpp>
+#include <scene/AssetManager.hpp>
 
-gl::Renderer::Init(SDL_GL_GetProcAddress);  // or glfwGetProcAddress, eglGetProcAddress...
+Scene         scene;
+SceneRenderer renderer;
+renderer.init();
 
-gl::Batch batch;
-batch.Init(65535);
-batch.SetProjection(ortho);                 // raw float[16], bring your own math
+// Primitives come from the AssetManager singleton, which owns the Mesh
+// memory and uploads it — don't call primitives:: directly.
+AssetManager& assets = AssetManager::instance();
+Mesh* cube_mesh = assets.createCube("cube", 1.f, 1.f, 1.f);
 
-batch.SetColor(255, 80, 80, 255);
-batch.Rect(40, 40, 120, 80);
-batch.Text(40, 140, 16, "hello from the embedded font");
-batch.Render();
+Material* mat = scene.create_material();
+mat->base_color = {0.8f, 0.4f, 0.2f};
+
+MeshInstance* node = scene.root().create_child<MeshInstance>();
+node->set_mesh(cube_mesh);
+node->set_material(mat);
+node->set_position({0.f, 0.f, -5.f});
+
+scene.ready();
+while (running)
+{
+    scene.update(dt);
+    renderer.render(scene, windowW, windowH);
+}
 ```
 
-## Demos
+## Layout
 
-| Batch: shapes, text, transform stack | 3D: solids and wireframes |
-|:---:|:---:|
-| ![batch demo](docs/images/batch-demo.gif) | ![3D shapes demo](docs/images/shapes3d-demo.gif) |
-| `test_window batch` | `test_window shapes3d` |
-
-| Bunnymark: 100,000 sprites | Hardware occlusion query |
-|:---:|:---:|
-| ![bunnymark demo](docs/images/bunnymark-demo.gif) | ![occlusion demo](docs/images/occlusion-demo.gif) |
-| `test_window bunny` | `test_window occlusion` |
-
-Captured with the built-in recorder — press F10 during any test to start or
-stop saving a GIF of the window (see `tests/gif_recorder.hpp`).
-
-## Documentation
-
-- **[Index](docs/INDEX.md)** — Main documentation page
-- **[Building](docs/BUILDING.md)** — Prerequisites, build commands, platform notes
-- **[API Reference](docs/API_REFERENCE.md)** — Complete class/method/enum reference
-- **[Architecture](docs/ARCHITECTURE.md)** — State cache, uniform cache, lifetime management
-- **[Tests](docs/TESTS.md)** — Available tests and how to run them
-- **[Batch Shapes](docs/BATCH_SHAPES.md)** — Catalog of 2D and 3D drawing primitives
-- **[Scene Nodes](docs/SCENE.md)** — Node hierarchy, scene graph, rendering pipeline, VFX, terrain, CSG, behaviors, math library
-
-## Platforms
-
-| Target        | API           | Status                                  |
-|---------------|---------------|-----------------------------------------|
-| Linux desktop | OpenGL 4.3+   | working (primary target)                |
-| Android       | OpenGL ES 3.1 | compiles (`-DCORE_GL_FORCE_ES`)         |
-| Web           | WebGL2/ES 3.0 | compiles; no compute/geometry           |
-| macOS         | OpenGL 4.1    | untested; no compute                    |
-| Windows       | --             | not yet (needs a runtime loader)        |
-
-
-## What's inside
-
-- **Renderer** -- central GL state cache: every state change and bind is compared
-  against the cache and only reaches the driver when it actually changes.
-  Stats for everything: draw calls, triangles, lines, binds, state changes.
-- **Shader** -- vertex/geometry/fragment/compute. All active uniforms are
-  introspected once at `Link()`; uniform lookups never touch the driver again.
-  Hot path setters by location, convenience setters by name (FNV-1a hash).
-- **Buffer / VertexArray** -- VBO, IBO (u16/u32), SSBO, UBO, instancing.
-- **Texture / FrameBuffer** -- 2D, cubemap, depth, depth cubemap; MRT up to 16
-  color attachments, depth-only mode for shadow maps.
-- **Query** -- hardware occlusion queries (samples passed), timers, primitives.
-- **Batch** -- indexed immediate-mode renderer:
-  - 24-byte vertex (pos3f + uv2f + packed RGBA8), u16 indices
-  - quads are 4 verts + 6 indices, circle fills are indexed fans
-  - VBO/IBO orphaned per flush -- no driver sync stalls
-  - consecutive draws with the same texture+mode merge into one call
-  - transform stack (`PushMatrix`/`Translate`/`Rotate`/`Scale`)
-  - 2D: rect, circle, ellipse, ring, arc, polygon, polyline, thick line, grid
-  - 3D solids: cube, sphere, cylinder, capsule (flat color)
-  - 3D wireframes: all of the above + 3D grid + axes
-  - text with an embedded public-domain 8x8 font 
-- **Lifetime** -- explicit `Release()` on every GL object;
-  destructors are a safety net that never touch a dead context.
-
-## Numbers (AMD Renoir iGPU, Mesa)
-
-- **50,000 textured quads**: 3.5 ms CPU submit -- **14.3 M quads/s**
-- **Bunnymark**: 100,000 bunnies at **90 fps**; 353k at 32 fps (fill-bound)
-- 120 frames of a spinning triangle: **1** shader switch, **1** VAO switch
+- **`core/`** — the OpenGL render backend, [glcore](https://github.com/akadjoker/coregl) as a git submodule. State-cached `Renderer`, `Shader`, `Buffer`/`VertexArray`, `Texture`/`FrameBuffer`, hardware `Query`, and the immediate-mode `Batch` renderer (2D/3D shapes, text). Zero dependency on anything above it.
+- **`scene/`** — the actual engine: `Scene`/`Node` graph, `Mesh`/`Material`/`MeshInstance`, skeletal (`SkinnedMesh`) and MD3-style morph animation, terrain (heightmap/paged/infinite/tiled/LOD), particles/decals/ribbon trails/lens flares, CSG and volumetric meshing, `Behavior` controllers, BSP level loading + collision, `CollisionSystem` (triangle-soup raycast/sphere-slide), and the multi-root virtual filesystem every asset loader reads through.
+- **`demos/`** — one focused demo per feature (terrain variants, water/ocean, particles, BSP, glTF/MD3/3DS/MS3D import, CSG, volume meshing, PBR, ...).
+- **`games/`** — full playable examples built entirely from engine primitives: `hoverjet` (hovercraft racing, waypoint-based track editor + AI), `zekeonyoursix` (arcade flight), `urbantactics` (Quake3-style survival shooter — MD3 character rig, MicroPather-based enemy patrol pathfinding, miniaudio sound).
 
 ## Building
 
-Requires CMake 3.16+ and SDL2 (tests only -- the library itself has zero deps).
-
 ```bash
+git clone --recurse-submodules git@github.com:akadjoker/razor3d.git
+cd razor3d
 cmake -B build && cmake --build build -j
-./build/tests/test_window <test> [frames]
 ```
 
-Run `./build/tests/test_window --help` for the full, current list of tests
-and tutorials with a short description of each — see also
-[docs/TESTS.md](docs/TESTS.md).
+Cloned without `--recurse-submodules`? Run `git submodule update --init`
+before configuring. Requires CMake 3.16+, an OpenGL dev package, and SDL2
+(demos/games/tests — `core/`+`scene/` themselves only need OpenGL).
+
+Optional: `-DCOREGL_SANITIZE=ON` builds every target with AddressSanitizer +
+UndefinedBehaviorSanitizer.
+
+CMake options: `COREGL_BUILD_TESTS`, `COREGL_BUILD_DEMOS`, `COREGL_BUILD_GAMES`
+(all default `ON`) — turn off what you don't need for a faster configure.
+
+## Status
+
+Experimental/learning project — architecture and APIs are still moving.
+`core/` (this repo's `coregl` submodule) is the stable, reusable half; `scene/`
+and everything above it should be expected to change.
