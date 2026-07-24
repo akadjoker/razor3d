@@ -9,9 +9,18 @@ if(NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE Release)
 endif()
 
+# Every demo/game/editor executable lands in one place (<repo root>/bin)
+# instead of scattered under build/demos/, build/games/<name>/,
+# build/editor/ — easier to find, and still one level deep from the repo
+# root so the existing multi-root asset search (fs::Filesystem's
+# addFolder(".")/addFolder("..")/... in every demo/game's own main()) keeps
+# resolving assets correctly without any changes there.
+set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_SOURCE_DIR}/bin)
+
 option(COREGL_BUILD_TESTS "Build coregl tests" ON)
 option(COREGL_BUILD_DEMOS "Build coregl demos" ON)
 option(COREGL_BUILD_GAMES "Build coregl games" ON)
+option(COREGL_BUILD_EDITOR "Build the razor3d editor" ON)
 
 # ── ASan + UBSan: catches exactly the class of bug that bit urbantactics'
 # enemy AI this session (MorphAnimator indexing kf.framePos/tags.perFrame
@@ -48,4 +57,8 @@ endif()
 
 if(COREGL_BUILD_GAMES)
     add_subdirectory(games)
+endif()
+
+if(COREGL_BUILD_EDITOR)
+    add_subdirectory(editor)
 endif()

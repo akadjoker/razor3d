@@ -273,7 +273,15 @@ private:
     void draw_mesh_bounds_debug(Node& root, const Mat4& viewProj);
     void draw_debug_surface_index(const Mat4& viewProj);
     static void collect_mesh_instances(Node* node, std::vector<MeshInstance*>& out);
-    // one rendering of the scene into one target
+
+public:
+    // One rendering of the scene into one target — render()/render_fit()
+    // build one of these internally for the camera-driven main view (see
+    // their own implementation), but the type and draw_view() itself are
+    // public so a caller with its own camera/target (the razor3d editor's
+    // ViewportPanel, e.g.) can drive an arbitrary render-to-texture view
+    // directly, without needing a Scene::get_active_camera() or a trip
+    // through the screen framebuffer the way render() always takes.
     struct RenderView
     {
         Mat4 view;
@@ -290,6 +298,8 @@ private:
     };
 
     void draw_view(Scene& scene, const RenderView& v);
+
+private:
     void draw_ocean_surface(class OceanNode* ocean, const Mat4& view, const Mat4& proj,
                             const Vec3& cameraPos);
     void draw_shadow_views(Scene& scene, Camera3D* camera);

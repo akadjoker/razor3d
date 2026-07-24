@@ -1,0 +1,31 @@
+#pragma once
+
+#include "../EditorPanel.hpp"
+
+class Node;
+
+// Tree view over Scene::root()'s Node graph. Clicking a row sets
+// Editor::set_selected() — the single source of truth InspectorPanel and
+// ViewportPanel's gizmo both read from. Right-click gives a Delete context
+// menu; drag a row onto another to reparent (or onto empty space to move it
+// to the scene root) — both go through CommandStack, same as transform
+// edits (see DeleteNodeCommand/ReparentNodeCommand in the .cpp).
+class HierarchyPanel : public EditorPanel
+{
+public:
+    explicit HierarchyPanel(Editor* editor) : EditorPanel("Hierarchy", editor) {}
+
+    void OnImGui() override;
+
+private:
+    void DrawNode(Node* node); // recursive: one ImGui tree row per Node + its children
+
+    // Tree mutation (delete/reparent) can't happen mid-traversal — it would
+    // invalidate the get_children() vector DrawNode's own recursion is
+    // iterating. Rows just record intent here; OnImGui() applies it once,
+    // after the whole tree has been drawn for the frame.
+    Node* m_pendingDelete = nullptr;
+    Node* m_pendingReparentNode = nullptr;
+    Node* m_pendingReparentTarget = nullptr; // nullptr + m_pendingReparentToRoot = drop onto scene root
+    bool m_pendingReparentToRoot = false;
+};

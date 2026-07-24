@@ -1,0 +1,56 @@
+#pragma once
+
+#include <coregl/gl_framebuffer.hpp>
+#include <coregl/gl_texture.hpp>
+#include <scene/Math.hpp>
+#include "../EditorPanel.hpp"
+
+// The 3D viewport — the load-bearing panel. Renders the Editor's Scene into
+// an offscreen color+depth target (own gl::FrameBuffer/gl::Texture, resized
+// to match the ImGui content region each frame) via
+// SceneRenderer::draw_view() with a RenderView built from this panel's own
+// fly camera — NOT scene.get_active_camera()/renderer.render(), which
+// always target the real screen framebuffer (see the RenderView/draw_view
+// visibility change in scene/SceneRenderer.hpp — moved from private to
+// public for exactly this). The resulting color texture is displayed via
+// ImGui::Image(colorTex.GetHandle(), ...).
+//
+// Also owns: the fly camera's position/yaw/pitch, the current ImGuizmo
+// operation (translate/rotate/scale, switched by the toolbar buttons), and
+// drives the gizmo itself over Editor::selected().
+class ViewportPanel : public EditorPanel
+{
+public:
+    explicit ViewportPanel(Editor* editor);
+    ~ViewportPanel() override;
+
+    void OnImGui() override;
+
+private:
+    void EnsureTarget(int w, int h);  // (re)allocates m_colorTex/m_depthTex/m_fbo when the panel is resized
+    void DrawToolbar();               // select/move/rotate/scale buttons, MDI icons
+    void UpdateFlyCamera(float dt);   // WASD + mouse-look (right-drag), orbit (alt+left-drag), pan (middle-drag), zoom (scroll) — Unity/Blender-style, only while hovered/dragging
+    // Gizmo itself is inline in OnImGui() (needs the same-frame view/proj
+    // matrices already local to that function) — see its own comment on
+    // the v1 local-vs-world-transform simplification for nested nodes.
+
+    gl::FrameBuffer m_fbo;
+    gl::Texture m_colorTex;
+    gl::Texture m_depthTex;
+    int m_targetW = 0, m_targetH = 0; // current allocated size of m_fbo's attachments; 0 until first OnImGui()
+
+    // fly camera — plain fields, not a Camera3D scene node: this camera
+    // only ever exists for the editor's own eye, never enters the Scene
+    Vec3 m_camPos = Vec3(0.f, 3.f, 8.f);
+    float m_camYaw = 0.f, m_camPitch = -0.15f;
+    float m_camFov = 60.f;
+    float m_camSpeed = 6.f;
+    bool m_looking = false;  // right mouse button held over the viewport (FPS fly+look)
+    bool m_orbiting = false; // alt+left mouse held (Blender/Unity orbit around m_orbitDistance in front of camera)
+    bool m_panning = false;  // middle mouse held (pan camera + pivot along its own right/up)
+    float m_orbitDistance = 8.f; // distance from camera to the orbit pivot; scroll wheel zoom adjusts this
+
+    int m_gizmoOperation = 0; // ImGuizmo::OPERATION cast to int (TRANSLATE default) — see DrawToolbar/DrawGizmo
+    bool m_gizmoWasUsing = false; // last frame's ImGuizmo::IsUsing(), to detect drag-release for undo
+    Vec3 m_gizmoDragStartPos, m_gizmoDragStartEuler, m_gizmoDragStartScale; // captured on drag start, for the undo command
+};
