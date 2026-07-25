@@ -3,12 +3,20 @@
 #include "scene/ByteArray.hpp"
 #include "scene/Filesystem.hpp"
 #include "scene/Material.hpp"
+#include "scene/ReflectiveMaterial.hpp"
+#include "scene/PBRMaterial.hpp"
 #include "scene/Mesh.hpp"
 #include <coregl/gl_log.hpp>
 #include <algorithm>
+#include <unordered_map>
+#include <fstream>
+#include <cstdio>
 
 // chunk ids — must match exporter/src/MeshFormat.hpp
 static const u32 kMeshMagic = 0x4D455348; // "MESH"
+// exporter's MESH_VERSION is 100 ("v1.00", no per-material kind/PBR
+// fields); 200 adds kind/extra0/extra1/normal_map to every MATS entry
+static const u32 kMeshVersion2 = 200;
 static const u32 kChunkMats = 0x4D415453; // "MATS"
 static const u32 kChunkBuff = 0x42554646; // "BUFF"
 static const u32 kChunkVrts = 0x56525453; // "VRTS"
@@ -35,7 +43,7 @@ static bool readVec3(scene::ByteArray& in, Vec3& v)
     return in.readF32(v.x) && in.readF32(v.y) && in.readF32(v.z);
 }
 
-static bool parseMaterials(scene::ByteArray& in, std::vector<MeshLoader::MaterialDesc>& out)
+static bool parseMaterials(scene::ByteArray& in, std::vector<MeshLoader::MaterialDesc>& out, u32 version)
 {
     u32 count = 0;
     if (!in.readU32(count)) return false;
@@ -53,6 +61,15 @@ static bool parseMaterials(scene::ByteArray& in, std::vector<MeshLoader::Materia
             std::string tex;
             if (!readCString(in, tex)) return false;
             mat.textures.push_back(tex);
+        }
+        if (version >= kMeshVersion2)
+        {
+            gl::u8 kind = 0;
+            if (!in.readU8(kind)) return false;
+            mat.kind = (int)kind;
+            if (!in.readF32(mat.extra0)) return false;
+            if (!in.readF32(mat.extra1)) return false;
+            if (!readCString(in, mat.normal_map)) return false;
         }
         out.push_back(mat);
     }
@@ -77,7 +94,30 @@ static void buildMaterials(const std::string& path, const std::vector<MeshLoader
     mats.reserve(descs.size());
     for (const MeshLoader::MaterialDesc& d : descs)
     {
-        Material* mat = new Material(d.diffuse);
+        Material* mat = nullptr;
+        if (d.kind == 1)
+        {
+            ReflectiveMaterial* refl = new ReflectiveMaterial(d.diffuse);
+            refl->reflectivity = d.extra0;
+            mat = refl;
+        }
+        else if (d.kind == 2)
+        {
+            PBRMaterial* pbr = new PBRMaterial(d.diffuse);
+            pbr->metallic = d.extra0;
+            pbr->roughness = d.extra1;
+            if (!d.normal_map.empty())
+            {
+                std::string normalPath = dir + d.normal_map;
+                pbr->normal_map = assets::AssetManager::instance().loadTexture(d.normal_map.c_str(),
+                                                                                normalPath.c_str());
+            }
+            mat = pbr;
+        }
+        else
+        {
+            mat = new Material(d.diffuse);
+        }
         mat->specular = d.specular.x;
         mat->shininess = d.shininess;
         if (!d.textures.empty())
@@ -189,7 +229,7 @@ bool MeshLoader::load(const char* path, Mesh& out, std::vector<MaterialDesc>* ma
 
         bool ok = true;
         if (id == kChunkMats)
-            ok = parseMaterials(data, descs);
+            ok = parseMaterials(data, descs, version);
         else if (id == kChunkBuff)
         {
             ok = parseBuffer(data, chunkEnd, verts, indices, out);
@@ -240,5 +280,179 @@ bool MeshLoader::load(const char* path, Mesh& out, std::vector<MaterialDesc>* ma
 
     gl::Log::Info("MeshLoader: '%s' — %d surfaces, %u verts, %u indices, %zu materials", path,
                   buffers, (u32)verts.size(), (u32)indices.size(), descs.size());
+    return true;
+}
+
+namespace
+{
+void writeCString(scene::ByteArray& out, const std::string& s)
+{
+    out.writeBytes((const gl::u8*)s.c_str(), (gl::u32)s.size() + 1); // include the trailing NUL
+}
+
+// [id][length placeholder] now, returns the offset to patch once the
+// chunk's payload has been written (see endChunk)
+u32 beginChunk(scene::ByteArray& out, u32 id)
+{
+    out.writeU32(id);
+    out.writeU32(0);
+    return out.cursor();
+}
+
+void endChunk(scene::ByteArray& out, u32 payloadStart)
+{
+    u32 end = out.cursor();
+    out.seek(payloadStart - 4);
+    out.writeU32(end - payloadStart);
+    out.seek(end);
+}
+} // namespace
+
+bool MeshLoader::save(const char* path, const Mesh& mesh, const std::vector<Material*>& materials)
+{
+    const std::vector<MeshVertex>& verts = mesh.vertices();
+    const std::vector<u32>& indices = mesh.indices();
+    const std::vector<Surface>& surfaces = mesh.surfaces();
+    if (verts.empty() || indices.empty() || surfaces.empty())
+    {
+        // happens if free_cpu() was called (GPU-only) or the mesh is empty —
+        // either way there's no CPU data left to serialize
+        gl::Log::Error("MeshLoader::save: '%s' has no CPU-side geometry to write", path);
+        return false;
+    }
+
+    scene::ByteArray out;
+    out.setBigEndian(false);
+    out.writeU32(kMeshMagic);
+    out.writeU32(kMeshVersion2);
+
+    // MATS
+    {
+        u32 start = beginChunk(out, kChunkMats);
+        out.writeU32((u32)materials.size());
+        for (size_t i = 0; i < materials.size(); ++i)
+        {
+            const Material* mat = materials[i];
+            char name[32];
+            std::snprintf(name, sizeof(name), "material%zu", i);
+            writeCString(out, name);
+
+            Vec3 diffuse = mat ? mat->base_color : Vec3(1.f, 1.f, 1.f);
+            out.writeF32(diffuse.x);
+            out.writeF32(diffuse.y);
+            out.writeF32(diffuse.z);
+            float specular = mat ? mat->specular : 0.f;
+            out.writeF32(specular);
+            out.writeF32(specular);
+            out.writeF32(specular);
+            out.writeF32(mat ? mat->shininess : 32.f);
+
+            std::string diffuseTexName =
+                (mat && mat->diffuse) ? assets::AssetManager::instance().nameForTexture(mat->diffuse) : std::string();
+            out.writeU8(diffuseTexName.empty() ? 0 : 1);
+            if (!diffuseTexName.empty()) writeCString(out, diffuseTexName);
+
+            gl::u8 kind = 0;
+            float extra0 = 0.f, extra1 = 0.f;
+            std::string normalMapName;
+            if (const ReflectiveMaterial* refl = mat ? mat->as<ReflectiveMaterial>() : nullptr)
+            {
+                kind = 1;
+                extra0 = refl->reflectivity;
+            }
+            else if (const PBRMaterial* pbr = mat ? mat->as<PBRMaterial>() : nullptr)
+            {
+                kind = 2;
+                extra0 = pbr->metallic;
+                extra1 = pbr->roughness;
+                if (pbr->normal_map) normalMapName = assets::AssetManager::instance().nameForTexture(pbr->normal_map);
+            }
+            out.writeU8(kind);
+            out.writeF32(extra0);
+            out.writeF32(extra1);
+            writeCString(out, normalMapName);
+        }
+        endChunk(out, start);
+    }
+
+    // one BUFF per surface, in slot order. The reader appends each BUFF's
+    // own VRTS onto one growing shared array and offsets its IDXS by the
+    // vertex count seen so far (parseBuffer's baseVertex) — so unlike
+    // Mesh's own single shared vertex/index buffer at runtime, each BUFF
+    // chunk on disk needs its OWN self-contained, 0-based vertex subset:
+    // remap this surface's referenced global vertex indices down to local
+    // ones instead of writing the whole mesh into every chunk.
+    for (const Surface& s : surfaces)
+    {
+        std::vector<MeshVertex> localVerts;
+        std::vector<u32> localIndices;
+        localIndices.reserve(s.index_count);
+        std::unordered_map<u32, u32> globalToLocal;
+        globalToLocal.reserve(s.index_count);
+
+        for (u32 i = 0; i < s.index_count; ++i)
+        {
+            u32 g = indices[s.first_index + i];
+            auto it = globalToLocal.find(g);
+            u32 local;
+            if (it == globalToLocal.end())
+            {
+                local = (u32)localVerts.size();
+                globalToLocal.emplace(g, local);
+                localVerts.push_back(verts[g]);
+            }
+            else
+            {
+                local = it->second;
+            }
+            localIndices.push_back(local);
+        }
+
+        u32 buffStart = beginChunk(out, kChunkBuff);
+        out.writeU32((u32)s.material_slot);
+        out.writeU32(0); // flags — no skinning support in the editor's own writer yet
+
+        {
+            u32 vrtsStart = beginChunk(out, kChunkVrts);
+            out.writeU32((u32)localVerts.size());
+            for (const MeshVertex& v : localVerts)
+            {
+                out.writeF32(v.position.x);
+                out.writeF32(v.position.y);
+                out.writeF32(v.position.z);
+                out.writeF32(v.normal.x);
+                out.writeF32(v.normal.y);
+                out.writeF32(v.normal.z);
+                out.writeF32(v.uv.x);
+                out.writeF32(v.uv.y);
+            }
+            endChunk(out, vrtsStart);
+        }
+        {
+            u32 idxsStart = beginChunk(out, kChunkIdxs);
+            out.writeU32((u32)localIndices.size());
+            for (u32 idx : localIndices)
+                out.writeU32(idx);
+            endChunk(out, idxsStart);
+        }
+
+        endChunk(out, buffStart);
+    }
+
+    std::ofstream f(path, std::ios::binary);
+    if (!f.is_open())
+    {
+        gl::Log::Error("MeshLoader::save: failed to open '%s' for writing", path);
+        return false;
+    }
+    f.write((const char*)out.data(), out.size());
+    if (!f)
+    {
+        gl::Log::Error("MeshLoader::save: failed writing '%s'", path);
+        return false;
+    }
+
+    gl::Log::Info("MeshLoader::save: '%s' — %zu surfaces, %zu verts, %zu indices, %zu materials", path,
+                  surfaces.size(), verts.size(), indices.size(), materials.size());
     return true;
 }

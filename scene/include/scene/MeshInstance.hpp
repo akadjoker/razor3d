@@ -39,6 +39,17 @@ public:
     void set_primitive_name(const std::string& name) { m_primitiveName = name; }
     const std::string& get_primitive_name() const { return m_primitiveName; }
 
+    // Everything CreatePrimitiveMeshAsset() built this instance's mesh
+    // with (see PrimitiveDims in SceneSerializer.hpp for what each field
+    // means per shape) — meaningless when primitive_name is empty. Kept
+    // here (not re-derived from geometry) so SceneSerializer can save and
+    // exactly restore a primitive's size AND tessellation, not just size.
+    Vec3 primitive_dims = Vec3(1.f, 1.f, 1.f);
+    int primitive_seg_a = 0, primitive_seg_b = 0; // 0 = type default, see PrimitiveDims
+    float primitive_uv_tiles = 1.f;               // Plane only
+    std::string primitive_heightmap;               // Heightfield only — path as resolved through fs::getFilesystem()
+    float primitive_height_scale = 5.f;             // Heightfield only
+
     // AssetManager registry name for an IMPORTED mesh (see AssetImporter) —
     // mutually exclusive with primitive_name above (empty = not asset-backed).
     void set_asset_name(const std::string& name) { m_assetName = name; }

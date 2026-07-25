@@ -2,6 +2,7 @@
 #include "Project.hpp"
 #include <scene/AssetManager.hpp>
 #include <scene/Material.hpp>
+#include <scene/MorphAnimation.hpp>
 #include <coregl/gl_log.hpp>
 #include <filesystem>
 #include <algorithm>
@@ -21,7 +22,14 @@ std::string LowerExt(const std::string& path)
 bool IsSupportedMeshFile(const std::string& path)
 {
     std::string ext = LowerExt(path);
-    return ext == ".h3d" || ext == ".3ds" || ext == ".obj" || ext == ".ms3d" || ext == ".b3d";
+    return ext == ".h3d" || ext == ".3ds" || ext == ".obj" || ext == ".ms3d" || ext == ".b3d" ||
+          IsMorphMeshFile(path);
+}
+
+bool IsMorphMeshFile(const std::string& path)
+{
+    std::string ext = LowerExt(path);
+    return ext == ".md2" || ext == ".md3";
 }
 
 bool IsSupportedTextureFile(const std::string& path)
@@ -47,6 +55,17 @@ Mesh* LoadMeshAsset(const std::string& name, const std::string& path)
     if (ext == ".obj") return assets.load_obj_mesh(name.c_str(), path.c_str(), mats);
     if (ext == ".ms3d") return assets.load_ms3d_mesh(name.c_str(), path.c_str(), mats);
     if (ext == ".b3d") return assets.load_b3d_mesh(name.c_str(), path.c_str(), mats);
+    if (ext == ".md2")
+    {
+        MorphKeyframes anim; // AssetManager::cacheMorphData stashes a copy internally —
+        return assets.load_md2_mesh(name.c_str(), path.c_str(), anim, mats); // see getMorphKeyframes()
+    }
+    if (ext == ".md3")
+    {
+        MorphKeyframes anim;
+        MorphTags tags;
+        return assets.load_md3_mesh(name.c_str(), path.c_str(), anim, mats, &tags);
+    }
 
     gl::Log::Error("AssetImporter: unsupported mesh format '%s'", path.c_str());
     return nullptr;

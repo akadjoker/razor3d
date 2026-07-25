@@ -68,6 +68,11 @@ class MorphAnimator
 public:
     void add_clip(const std::string& name, int first, int last, float fps, bool loop = true);
     bool has_clip(const std::string& name) const { return m_clips.find(name) != m_clips.end(); }
+    void remove_clip(const std::string& name) { m_clips.erase(name); }
+    // for scene persistence + an Inspector clip list — no other way to
+    // enumerate what's registered (add_clip/has_clip/play only touch one
+    // clip by name at a time)
+    const std::unordered_map<std::string, MorphClip>& clips() const { return m_clips; }
 
     // crossfades from the current clip (if any) into `name` over blendTime
     // seconds. No-op if `name` is already the current clip.

@@ -4,6 +4,13 @@
 
 class Editor;
 
+// ImGui drag-drop payload type shared between AssetsPanel (source, any
+// row/tile) and any drop target (e.g. InspectorPanel's texture pickers) —
+// payload data is just the dragged AssetEntry::name, NUL-terminated; the
+// drop side resolves it back through AssetManager rather than needing a
+// separate payload type per asset kind.
+static constexpr const char* kAssetDragDropType = "RAZOR3D_ASSET";
+
 
 class EditorPanel
 {

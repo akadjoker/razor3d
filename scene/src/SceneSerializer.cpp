@@ -10,6 +10,24 @@
 #include <scene/LightNode.hpp>
 #include <scene/ReflectiveMaterial.hpp>
 #include <scene/PBRMaterial.hpp>
+#include <scene/Pixmap.hpp>
+#include <scene/LensFlareNode.hpp>
+#include <scene/BillboardNode.hpp>
+#include <scene/WaterNode.hpp>
+#include <scene/OceanNode.hpp>
+#include <scene/MirrorNode.hpp>
+#include <scene/GrassSystemNode.hpp>
+#include <scene/WayPointNode.hpp>
+#include <scene/MorphMeshInstance.hpp>
+#include <scene/MorphAnimation.hpp>
+#include <scene/FreeFlyBehavior.hpp>
+#include <scene/OrbitBehavior.hpp>
+#include <scene/FollowBehavior.hpp>
+#include <scene/OscillateBehavior.hpp>
+#include <scene/RotatorBehavior.hpp>
+#include <scene/MayaBehavior.hpp>
+#include <scene/CharacterBehavior.hpp>
+#include <coregl/gl_log.hpp>
 
 using json = nlohmann::json;
 
@@ -22,59 +40,165 @@ std::string UniqueAssetName(const std::string& base)
     return "editor_" + base + "_" + std::to_string(g_nextAssetId++);
 }
 
-Mesh* CreatePrimitiveMesh(PrimitiveType type, const std::string& assetName, const json* dims)
+Mesh* BuildPrimitiveMesh(PrimitiveType type, const std::string& assetName, const PrimitiveDims& dims)
 {
     assets::AssetManager& assets = assets::AssetManager::instance();
     switch (type)
     {
-        case PrimitiveType::Cube:
-        {
-            float sx = dims ? dims->value("sx", 1.f) : 1.f;
-            float sy = dims ? dims->value("sy", 1.f) : 1.f;
-            float sz = dims ? dims->value("sz", 1.f) : 1.f;
-            return assets.createCube(assetName.c_str(), sx, sy, sz);
-        }
+        case PrimitiveType::Cube: return assets.createCube(assetName.c_str(), dims.x, dims.y, dims.z);
         case PrimitiveType::Sphere:
-        {
-            float radius = dims ? dims->value("radius", 0.5f) : 0.5f;
-            return assets.createSphere(assetName.c_str(), radius);
-        }
+            return assets.createSphere(assetName.c_str(), dims.x, dims.segments_a, dims.segments_b);
         case PrimitiveType::Plane:
-        {
-            float width = dims ? dims->value("width", 2.f) : 2.f;
-            float depth = dims ? dims->value("depth", 2.f) : 2.f;
-            return assets.createPlane(assetName.c_str(), width, depth);
-        }
+            return assets.createPlane(assetName.c_str(), dims.x, dims.y, dims.uv_tiles, dims.segments_a,
+                                      dims.segments_b);
         case PrimitiveType::Cylinder:
-        {
-            float radius = dims ? dims->value("radius", 0.5f) : 0.5f;
-            float height = dims ? dims->value("height", 1.f) : 1.f;
-            return assets.createCylinder(assetName.c_str(), radius, height);
-        }
-        case PrimitiveType::Cone:
-        {
-            float radius = dims ? dims->value("radius", 0.5f) : 0.5f;
-            float height = dims ? dims->value("height", 1.f) : 1.f;
-            return assets.createCone(assetName.c_str(), radius, height);
-        }
+            return assets.createCylinder(assetName.c_str(), dims.x, dims.y, dims.segments_b);
+        case PrimitiveType::Cone: return assets.createCone(assetName.c_str(), dims.x, dims.y, dims.segments_b);
         case PrimitiveType::Capsule:
-        {
-            float radius = dims ? dims->value("radius", 0.4f) : 0.4f;
-            float height = dims ? dims->value("height", 1.f) : 1.f;
-            return assets.createCapsule(assetName.c_str(), radius, height);
-        }
+            return assets.createCapsule(assetName.c_str(), dims.x, dims.y, dims.segments_a, dims.segments_b);
         case PrimitiveType::Torus:
+            return assets.createTorus(assetName.c_str(), dims.x, dims.y, dims.segments_a, dims.segments_b);
+        case PrimitiveType::Heightfield:
         {
-            float majorRadius = dims ? dims->value("major_radius", 0.5f) : 0.5f;
-            float minorRadius = dims ? dims->value("minor_radius", 0.2f) : 0.2f;
-            return assets.createTorus(assetName.c_str(), majorRadius, minorRadius);
+            if (dims.heightmap.empty())
+            {
+                gl::Log::Error("Heightfield: no heightmap image set");
+                return nullptr;
+            }
+            scene::Pixmap pix;
+            if (!pix.load(dims.heightmap.c_str()) || !pix.is_valid())
+            {
+                gl::Log::Error("Heightfield: failed to load heightmap '%s'", dims.heightmap.c_str());
+                return nullptr;
+            }
+            // luminance per pixel, scaled into world-unit heights —
+            // createHeightfield takes real heights, not raw 0..1 pixel data
+            std::vector<float> heights((size_t)pix.width * (size_t)pix.height);
+            for (int y = 0; y < pix.height; ++y)
+                for (int x = 0; x < pix.width; ++x)
+                {
+                    scene::Color c = pix.get_pixel_color((gl::u32)x, (gl::u32)y);
+                    float lum = c.red() * 0.299f + c.green() * 0.587f + c.blue() * 0.114f;
+                    heights[(size_t)y * pix.width + x] = lum * dims.height_scale;
+                }
+            return assets.createHeightfield(assetName.c_str(), heights.data(), pix.width, pix.height, dims.x,
+                                            dims.uv_tiles);
         }
     }
     return nullptr;
 }
 
+void SaveNode(Node* node, json& out, Camera3D* activeCamera); // mutually recursive with SaveBehaviorNode below
+
+// Behavior isn't a Node3D (no transform of its own — it writes its target's
+// instead, see Behavior.hpp), so it can't go through the rest of SaveNode
+// below, which assumes one. Handled as its own self-contained branch,
+// including its own tag/visible/active/children tail (small duplication of
+// SaveNode's own tail, but cheaper than threading an "am I a Node3D" flag
+// through that whole function for one node type).
+void SaveBehaviorNode(Node* node, json& out)
+{
+    Behavior* b = static_cast<Behavior*>(node);
+    out["name"] = node->get_name();
+    out["type"] = "behavior";
+    out["enabled"] = b->enabled;
+
+    if (FreeFlyBehavior* ff = b->as<FreeFlyBehavior>())
+    {
+        out["behavior_kind"] = "free_fly";
+        out["move_speed"] = ff->get_move_speed();
+        out["sprint"] = ff->get_sprint_multiplier();
+        out["sensitivity"] = ff->get_mouse_sensitivity();
+    }
+    else if (OrbitBehavior* ob = b->as<OrbitBehavior>())
+    {
+        out["behavior_kind"] = "orbit";
+        Vec3 pivot = ob->get_pivot();
+        out["pivot"] = {pivot.x, pivot.y, pivot.z};
+        out["distance"] = ob->get_distance();
+        out["sensitivity"] = ob->get_sensitivity();
+        out["zoom_speed"] = ob->get_zoom_speed();
+        out["min_dist"] = ob->get_min_distance();
+        out["max_dist"] = ob->get_max_distance();
+    }
+    else if (FollowBehavior* fb = b->as<FollowBehavior>())
+    {
+        out["behavior_kind"] = "follow";
+        Vec3 offset = fb->get_offset();
+        out["offset"] = {offset.x, offset.y, offset.z};
+        out["smooth"] = fb->get_smooth();
+        out["look_at"] = fb->get_look_at();
+        // fb->m_follow (which OTHER node to chase) is intentionally not
+        // saved — it's a raw Node3D* set at runtime by game code, not
+        // something the editor currently has a "pick a node" UI for
+    }
+    else if (OscillateBehavior* osc = b->as<OscillateBehavior>())
+    {
+        out["behavior_kind"] = "oscillate";
+        Vec3 axis = osc->get_axis();
+        out["axis"] = {axis.x, axis.y, axis.z};
+        out["amplitude"] = osc->get_amplitude();
+        out["frequency"] = osc->get_frequency();
+    }
+    else if (RotatorBehavior* rot = b->as<RotatorBehavior>())
+    {
+        out["behavior_kind"] = "rotator";
+        Vec3 axis = rot->get_axis();
+        out["axis"] = {axis.x, axis.y, axis.z};
+        out["speed"] = rot->get_speed();
+    }
+    else if (MayaBehavior* maya = b->as<MayaBehavior>())
+    {
+        out["behavior_kind"] = "maya";
+        Vec3 target = maya->get_target_point();
+        out["target"] = {target.x, target.y, target.z};
+        out["distance"] = maya->get_distance();
+        out["min_dist"] = maya->get_min_distance();
+        out["max_dist"] = maya->get_max_distance();
+        out["orbit_speed"] = maya->get_orbit_speed();
+        out["pan_speed"] = maya->get_pan_speed();
+        out["zoom_speed"] = maya->get_zoom_speed();
+    }
+    else if (CharacterBehavior* ch = b->as<CharacterBehavior>())
+    {
+        out["behavior_kind"] = "character";
+        Vec3 radius = ch->get_radius();
+        out["radius"] = {radius.x, radius.y, radius.z};
+        out["eye_offset"] = ch->get_eye_offset();
+        out["ground_y"] = ch->get_ground_y();
+        out["boom"] = ch->get_third_person();
+        out["turn_speed"] = ch->get_turn_speed();
+        out["sensitivity"] = ch->get_mouse_sensitivity();
+        out["forward_speed"] = ch->get_forward_speed();
+        out["backward_speed"] = ch->get_backward_speed();
+        out["sprint"] = ch->get_sprint_multiplier();
+        out["gravity"] = ch->get_gravity();
+        out["jump_speed"] = ch->get_jump_speed();
+        out["ground_snap"] = ch->get_ground_snap();
+        out["mouse_look"] = ch->get_mouse_look();
+    }
+
+    if (!node->tag.empty()) out["tag"] = node->tag;
+    if (!node->visible) out["visible"] = false;
+    if (!node->active) out["active"] = false;
+
+    out["children"] = json::array();
+    for (Node* child : node->get_children())
+    {
+        json childJson;
+        SaveNode(child, childJson, nullptr);
+        if (!childJson.empty()) out["children"].push_back(childJson);
+    }
+}
+
 void SaveNode(Node* node, json& out, Camera3D* activeCamera)
 {
+    if (node->get_type() == NT_BEHAVIOR)
+    {
+        SaveBehaviorNode(node, out);
+        return;
+    }
+
     Node3D* n3d = node->as<Node3D>();
     if (!n3d) return;
 
@@ -91,10 +215,38 @@ void SaveNode(Node* node, json& out, Camera3D* activeCamera)
             // imported mesh: materials come from the file itself, not
             // user-edited — nothing else to save beyond which asset it is
             out["asset"] = mi->get_asset_name();
+
+            // MorphMeshInstance deliberately has no own NodeType (see its
+            // header) — as<T>() isn't safe to distinguish it from a plain
+            // MeshInstance (both would match NT_MESHINSTANCE), so this is
+            // the one place in this file that uses dynamic_cast instead.
+            if (MorphMeshInstance* morph = dynamic_cast<MorphMeshInstance*>(mi))
+            {
+                json clips = json::array();
+                for (const auto& kv : morph->clips())
+                {
+                    const MorphClip& c = kv.second;
+                    clips.push_back({{"name", c.name}, {"first", c.first}, {"last", c.last}, {"fps", c.fps},
+                                    {"loop", c.loop}});
+                }
+                out["morph_clips"] = clips;
+                if (!morph->current_clip().empty()) out["morph_current_clip"] = morph->current_clip();
+            }
         }
         else
         {
             out["primitive"] = mi->get_primitive_name();
+            out["dims"]["x"] = mi->primitive_dims.x;
+            out["dims"]["y"] = mi->primitive_dims.y;
+            out["dims"]["z"] = mi->primitive_dims.z;
+            out["dims"]["seg_a"] = mi->primitive_seg_a;
+            out["dims"]["seg_b"] = mi->primitive_seg_b;
+            out["dims"]["uv_tiles"] = mi->primitive_uv_tiles;
+            if (!mi->primitive_heightmap.empty())
+            {
+                out["dims"]["heightmap"] = mi->primitive_heightmap;
+                out["dims"]["height_scale"] = mi->primitive_height_scale;
+            }
             const std::vector<Material*>& mats = mi->get_materials();
             if (!mats.empty() && mats[0])
             {
@@ -145,6 +297,133 @@ void SaveNode(Node* node, json& out, Camera3D* activeCamera)
             out["outer_angle_deg"] = spot->outer_angle * (180.f / 3.14159265f);
         }
     }
+    else if (node->get_type() == NT_LENSFLARE)
+    {
+        LensFlareNode* flare = static_cast<LensFlareNode*>(node);
+        out["type"] = "lens_flare";
+        out["enabled"] = flare->is_enabled();
+        Vec3 sunColor = flare->get_sun_color();
+        out["sun_color"] = {sunColor.x, sunColor.y, sunColor.z};
+    }
+    else if (node->get_type() == NT_BILLBOARD)
+    {
+        BillboardNode* bb = static_cast<BillboardNode*>(node);
+        out["type"] = "billboard";
+        Vec2 size = bb->get_size();
+        out["size"] = {size.x, size.y};
+        Vec4 color = bb->get_color();
+        out["color"] = {color.x, color.y, color.z, color.w};
+        Vec4 uv = bb->get_uv_rect();
+        out["uv_rect"] = {uv.x, uv.y, uv.z, uv.w};
+        out["view_mode"] = bb->view_mode() == BillboardViewMode::Free      ? "free"
+                            : bb->view_mode() == BillboardViewMode::Upright ? "upright"
+                                                                             : "fixed";
+        out["blend"] = bb->blend == ParticleBlendMode::Additive ? "additive" : "alpha";
+        out["depth_test"] = bb->depthTest;
+        if (bb->texture)
+        {
+            std::string texName = assets::AssetManager::instance().nameForTexture(bb->texture);
+            if (!texName.empty()) out["texture"] = texName;
+        }
+        // flip-book atlas animation (set_animated_grid) isn't exposed yet —
+        // a static uv_rect/atlas cell is the whole v1 scope, matching
+        // LensFlare's own "simple" scope above
+    }
+    else if (node->get_type() == NT_OCEAN)
+    {
+        OceanNode* ocean = static_cast<OceanNode*>(node);
+        out["type"] = "ocean";
+        out["size"] = ocean->get_size();
+        out["ocean_color"] = {ocean->ocean_color.x, ocean->ocean_color.y, ocean->ocean_color.z,
+                              ocean->ocean_color.w};
+        out["color_blend"] = ocean->color_blend;
+        out["bump_strength"] = ocean->bump_strength;
+        out["bump_uv_scale"] = ocean->bump_uv_scale;
+        out["wind_force"] = ocean->wind_force;
+        out["wind_dir"] = {ocean->wind_dir.x, ocean->wind_dir.y};
+        out["depth_scale"] = ocean->depth_scale;
+        out["shore_fade"] = ocean->shore_fade;
+        out["foam_range"] = ocean->foam_range;
+        out["foam_scale"] = ocean->foam_scale;
+        out["foam_speed"] = ocean->foam_speed;
+        out["foam_intensity"] = ocean->foam_intensity;
+        out["wave1"] = {ocean->wave1.x, ocean->wave1.y, ocean->wave1.z, ocean->wave1.w};
+        out["wave2"] = {ocean->wave2.x, ocean->wave2.y, ocean->wave2.z, ocean->wave2.w};
+        out["wave3"] = {ocean->wave3.x, ocean->wave3.y, ocean->wave3.z, ocean->wave3.w};
+        out["wave4"] = {ocean->wave4.x, ocean->wave4.y, ocean->wave4.z, ocean->wave4.w};
+        out["wave_height"] = ocean->wave_height;
+        out["grid_resolution"] = ocean->grid_resolution;
+        if (ocean->bump)
+        {
+            std::string n = assets::AssetManager::instance().nameForTexture(ocean->bump);
+            if (!n.empty()) out["bump_texture"] = n;
+        }
+        if (ocean->foam)
+        {
+            std::string n = assets::AssetManager::instance().nameForTexture(ocean->foam);
+            if (!n.empty()) out["foam_texture"] = n;
+        }
+    }
+    else if (node->get_type() == NT_WATER)
+    {
+        WaterNode* water = static_cast<WaterNode*>(node);
+        out["type"] = "water";
+        out["size"] = water->get_size();
+        out["water_color"] = {water->water_color.x, water->water_color.y, water->water_color.z};
+        out["wave_speed"] = water->wave_speed;
+        out["distortion"] = water->distortion;
+        out["wave_tiling"] = water->wave_tiling;
+        out["color_mix"] = water->color_mix;
+    }
+    else if (node->get_type() == NT_MIRROR)
+    {
+        MirrorNode* mirror = static_cast<MirrorNode*>(node);
+        out["type"] = "mirror";
+        out["size"] = mirror->get_size();
+        out["tint"] = {mirror->tint.x, mirror->tint.y, mirror->tint.z};
+        out["reflectivity"] = mirror->reflectivity;
+    }
+    else if (node->get_type() == NT_GRASSSYSTEM)
+    {
+        GrassSystemNode* grass = static_cast<GrassSystemNode*>(node);
+        out["type"] = "grass_system";
+        out["max_clumps"] = grass->max_clumps();
+        out["grass_type"] = grass->grass_type() == GrassSystemNode::GrassType::TriCross ? "tricross"
+                             : grass->grass_type() == GrassSystemNode::GrassType::Cross  ? "cross"
+                                                                                          : "single";
+        out["wind_dir"] = {grass->wind_dir().x, grass->wind_dir().y, grass->wind_dir().z};
+        out["wind_strength"] = grass->wind_strength();
+        out["wind_speed"] = grass->wind_speed();
+        out["cutout"] = grass->cutout();
+        out["light_dir"] = {grass->light_dir().x, grass->light_dir().y, grass->light_dir().z};
+        out["light_color"] = {grass->light_color().x, grass->light_color().y, grass->light_color().z};
+        out["ambient"] = grass->ambient();
+        if (grass->texture)
+        {
+            std::string n = assets::AssetManager::instance().nameForTexture(grass->texture);
+            if (!n.empty()) out["texture"] = n;
+        }
+        json clumps = json::array();
+        for (const GrassSystemNode::Clump& c : grass->clumps())
+        {
+            json cj;
+            cj["pos"] = {c.pos.x, c.pos.y, c.pos.z};
+            cj["size"] = {c.size.x, c.size.y};
+            cj["color"] = {c.color.x, c.color.y, c.color.z, c.color.w};
+            clumps.push_back(cj);
+        }
+        out["clumps"] = clumps;
+    }
+    else if (node->get_type() == NT_WAYPOINT)
+    {
+        WayPointNode* wp = static_cast<WayPointNode*>(node);
+        out["type"] = "waypoint";
+        out["closed"] = wp->closed;
+        json points = json::array();
+        for (const Vec3& p : wp->points())
+            points.push_back({p.x, p.y, p.z});
+        out["points"] = points;
+    }
     else
     {
         out["type"] = "node3d";
@@ -176,16 +455,121 @@ Vec3 ReadVec3(const json& j, const char* key, const Vec3& def)
     return Vec3(j[key][0].get<float>(), j[key][1].get<float>(), j[key][2].get<float>());
 }
 
+Vec4 ReadVec4(const json& j, const char* key, const Vec4& def)
+{
+    if (!j.contains(key) || !j[key].is_array() || j[key].size() != 4) return def;
+    return Vec4(j[key][0].get<float>(), j[key][1].get<float>(), j[key][2].get<float>(), j[key][3].get<float>());
+}
+
 Node* LoadNode(const json& j, Node* parent, Scene& scene)
 {
     std::string name = j.value("name", std::string("Node"));
     std::string type = j.value("type", std::string("node3d"));
+
+    // Behavior isn't a Node3D — no position/euler/scale to apply at the
+    // tail every other branch below shares, so it's handled completely
+    // separately and returns early instead of falling into that tail.
+    if (type == "behavior")
+    {
+        std::string kind = j.value("behavior_kind", std::string());
+        Behavior* b = nullptr;
+        if (kind == "free_fly")
+        {
+            FreeFlyBehavior* ff = parent->create_child<FreeFlyBehavior>(name);
+            ff->set_move_speed(j.value("move_speed", 8.f));
+            ff->set_sprint_multiplier(j.value("sprint", 3.f));
+            ff->set_mouse_sensitivity(j.value("sensitivity", 0.15f));
+            b = ff;
+        }
+        else if (kind == "orbit")
+        {
+            OrbitBehavior* ob = parent->create_child<OrbitBehavior>(name);
+            ob->set_pivot(ReadVec3(j, "pivot", Vec3(0.f, 0.f, 0.f)));
+            ob->set_distance(j.value("distance", 10.f));
+            ob->set_sensitivity(j.value("sensitivity", 0.25f));
+            ob->set_zoom_speed(j.value("zoom_speed", 1.5f));
+            ob->set_distance_limits(j.value("min_dist", 1.f), j.value("max_dist", 500.f));
+            b = ob;
+        }
+        else if (kind == "follow")
+        {
+            FollowBehavior* fb = parent->create_child<FollowBehavior>(name);
+            fb->set_offset(ReadVec3(j, "offset", Vec3(0.f, 4.f, 10.f)));
+            fb->set_smooth(j.value("smooth", 6.f));
+            fb->set_look_at(j.value("look_at", true));
+            b = fb;
+        }
+        else if (kind == "oscillate")
+        {
+            OscillateBehavior* osc = parent->create_child<OscillateBehavior>(name);
+            osc->set_axis(ReadVec3(j, "axis", Vec3(0.f, 1.f, 0.f)));
+            osc->set_amplitude(j.value("amplitude", 1.f));
+            osc->set_frequency(j.value("frequency", 0.5f));
+            b = osc;
+        }
+        else if (kind == "rotator")
+        {
+            RotatorBehavior* rot = parent->create_child<RotatorBehavior>(name);
+            rot->set_axis(ReadVec3(j, "axis", Vec3(0.f, 1.f, 0.f)));
+            rot->set_speed(j.value("speed", 45.f));
+            b = rot;
+        }
+        else if (kind == "maya")
+        {
+            MayaBehavior* maya = parent->create_child<MayaBehavior>(name);
+            maya->set_target_point(ReadVec3(j, "target", Vec3(0.f, 0.f, 0.f)));
+            maya->set_distance(j.value("distance", 12.f));
+            maya->set_distance_limits(j.value("min_dist", 0.5f), j.value("max_dist", 1000.f));
+            maya->set_orbit_speed(j.value("orbit_speed", 0.4f));
+            maya->set_pan_speed(j.value("pan_speed", 0.05f));
+            maya->set_zoom_speed(j.value("zoom_speed", 1.f));
+            b = maya;
+        }
+        else if (kind == "character")
+        {
+            CharacterBehavior* ch = parent->create_child<CharacterBehavior>(name);
+            ch->set_radius(ReadVec3(j, "radius", Vec3(0.4f, 0.9f, 0.4f)));
+            ch->set_eye_offset(j.value("eye_offset", 1.7f));
+            ch->set_ground_y(j.value("ground_y", 0.f));
+            ch->set_third_person(j.value("boom", 0.f));
+            ch->set_turn_speed(j.value("turn_speed", 140.f));
+            ch->set_mouse_sensitivity(j.value("sensitivity", 0.15f));
+            ch->set_speeds(j.value("forward_speed", 6.f), j.value("backward_speed", 4.5f));
+            ch->set_sprint_multiplier(j.value("sprint", 2.f));
+            ch->set_gravity(j.value("gravity", 20.f));
+            ch->set_jump_speed(j.value("jump_speed", 7.f));
+            ch->set_ground_snap(j.value("ground_snap", 0.5f));
+            ch->set_mouse_look(j.value("mouse_look", true));
+            b = ch;
+        }
+
+        if (!b) return nullptr; // unknown/corrupt behavior_kind
+
+        b->enabled = j.value("enabled", true);
+        b->tag = j.value("tag", std::string());
+        b->visible = j.value("visible", true);
+        b->active = j.value("active", true);
+
+        if (j.contains("children") && j["children"].is_array())
+            for (const json& childJson : j["children"])
+                LoadNode(childJson, b, scene);
+
+        return b;
+    }
 
     Node3D* node = nullptr;
     if (type == "mesh" && j.contains("asset"))
     {
         MeshInstance* mi = CreateAssetMeshInstance(parent, name, j["asset"].get<std::string>());
         if (mi) mi->cast_shadow = j.value("cast_shadow", true);
+        if (MorphMeshInstance* morph = dynamic_cast<MorphMeshInstance*>(mi))
+        {
+            if (j.contains("morph_clips") && j["morph_clips"].is_array())
+                for (const json& cj : j["morph_clips"])
+                    morph->add_clip(cj.value("name", std::string()), cj.value("first", 0), cj.value("last", 0),
+                                    cj.value("fps", 10.f), cj.value("loop", true));
+            if (j.contains("morph_current_clip")) morph->play(j["morph_current_clip"].get<std::string>(), 0.f);
+        }
         node = mi;
     }
     else if (type == "mesh")
@@ -198,8 +582,28 @@ Node* LoadNode(const json& j, Node* parent, Scene& scene)
         else if (primName == "cone") prim = PrimitiveType::Cone;
         else if (primName == "capsule") prim = PrimitiveType::Capsule;
         else if (primName == "torus") prim = PrimitiveType::Torus;
+        else if (primName == "heightfield") prim = PrimitiveType::Heightfield;
 
-        MeshInstance* mi = CreatePrimitiveMeshInstance(parent, prim, name);
+        // absent/old-format "dims" means a scene file saved before dims
+        // (or before segment counts specifically) were persisted — fall
+        // back to that shape's own defaults, same as every primitive
+        // created before this existed
+        MeshInstance* mi;
+        if (j.contains("dims") && j["dims"].is_object())
+        {
+            const json& dj = j["dims"];
+            PrimitiveDims dims(dj.value("x", 1.f), dj.value("y", 1.f), dj.value("z", 1.f), dj.value("seg_a", 0),
+                              dj.value("seg_b", 0), dj.value("uv_tiles", 1.f),
+                              dj.value("heightmap", std::string()), dj.value("height_scale", 5.f));
+            PrimitiveDims def = DefaultPrimitiveDims(prim);
+            if (dims.segments_a <= 0) dims.segments_a = def.segments_a;
+            if (dims.segments_b <= 0) dims.segments_b = def.segments_b;
+            mi = CreatePrimitiveMeshInstance(parent, prim, name, &dims);
+        }
+        else
+        {
+            mi = CreatePrimitiveMeshInstance(parent, prim, name);
+        }
         mi->cast_shadow = j.value("cast_shadow", true);
         if (j.contains("material"))
         {
@@ -259,6 +663,129 @@ Node* LoadNode(const json& j, Node* parent, Scene& scene)
         }
         node = light;
     }
+    else if (type == "lens_flare")
+    {
+        LensFlareNode* flare = parent->create_child<LensFlareNode>(name);
+        flare->init_default_flares();
+        flare->set_enabled(j.value("enabled", true));
+        flare->set_sun_color(ReadVec3(j, "sun_color", Vec3(1.f, 1.f, 1.f)));
+        node = flare;
+    }
+    else if (type == "billboard")
+    {
+        BillboardNode* bb = parent->create_child<BillboardNode>(name);
+        if (j.contains("size") && j["size"].is_array() && j["size"].size() == 2)
+            bb->set_size(j["size"][0].get<float>(), j["size"][1].get<float>());
+        if (j.contains("color") && j["color"].is_array() && j["color"].size() == 4)
+            bb->set_color(Vec4(j["color"][0].get<float>(), j["color"][1].get<float>(), j["color"][2].get<float>(),
+                               j["color"][3].get<float>()));
+        if (j.contains("uv_rect") && j["uv_rect"].is_array() && j["uv_rect"].size() == 4)
+            bb->set_uv_rect(j["uv_rect"][0].get<float>(), j["uv_rect"][1].get<float>(),
+                            j["uv_rect"][2].get<float>(), j["uv_rect"][3].get<float>());
+        std::string viewMode = j.value("view_mode", std::string("free"));
+        bb->set_view_mode(viewMode == "upright" ? BillboardViewMode::Upright
+                          : viewMode == "fixed"  ? BillboardViewMode::Fixed
+                                                  : BillboardViewMode::Free);
+        bb->blend = j.value("blend", std::string("additive")) == "alpha" ? ParticleBlendMode::Alpha
+                                                                          : ParticleBlendMode::Additive;
+        bb->depthTest = j.value("depth_test", true);
+        if (j.contains("texture"))
+            bb->texture = assets::AssetManager::instance().getTexture(j["texture"].get<std::string>().c_str());
+        node = bb;
+    }
+    else if (type == "ocean")
+    {
+        OceanNode* ocean = parent->create_child<OceanNode>(name);
+        ocean->set_size(j.value("size", 50.f));
+        ocean->ocean_color = ReadVec4(j, "ocean_color", Vec4(0.02f, 0.22f, 0.30f, 1.f));
+        ocean->color_blend = j.value("color_blend", 0.25f);
+        ocean->bump_strength = j.value("bump_strength", 0.02f);
+        ocean->bump_uv_scale = j.value("bump_uv_scale", 12.f);
+        ocean->wind_force = j.value("wind_force", 0.02f);
+        if (j.contains("wind_dir") && j["wind_dir"].is_array() && j["wind_dir"].size() == 2)
+            ocean->wind_dir = Vec2(j["wind_dir"][0].get<float>(), j["wind_dir"][1].get<float>());
+        ocean->depth_scale = j.value("depth_scale", 25.f);
+        ocean->shore_fade = j.value("shore_fade", 1.6f);
+        ocean->foam_range = j.value("foam_range", 5.f);
+        ocean->foam_scale = j.value("foam_scale", 0.05f);
+        ocean->foam_speed = j.value("foam_speed", 0.04f);
+        ocean->foam_intensity = j.value("foam_intensity", 0.7f);
+        ocean->wave1 = ReadVec4(j, "wave1", ocean->wave1);
+        ocean->wave2 = ReadVec4(j, "wave2", ocean->wave2);
+        ocean->wave3 = ReadVec4(j, "wave3", ocean->wave3);
+        ocean->wave4 = ReadVec4(j, "wave4", ocean->wave4);
+        ocean->wave_height = j.value("wave_height", 0.06f);
+        ocean->grid_resolution = j.value("grid_resolution", 200);
+        if (j.contains("bump_texture"))
+            ocean->bump = assets::AssetManager::instance().getTexture(j["bump_texture"].get<std::string>().c_str());
+        if (j.contains("foam_texture"))
+            ocean->foam = assets::AssetManager::instance().getTexture(j["foam_texture"].get<std::string>().c_str());
+        node = ocean;
+    }
+    else if (type == "water")
+    {
+        WaterNode* water = parent->create_child<WaterNode>(name);
+        water->set_size(j.value("size", 50.f));
+        water->water_color = ReadVec3(j, "water_color", Vec3(0.10f, 0.30f, 0.35f));
+        water->wave_speed = j.value("wave_speed", 0.03f);
+        water->distortion = j.value("distortion", 0.012f);
+        water->wave_tiling = j.value("wave_tiling", 6.f);
+        water->color_mix = j.value("color_mix", 0.18f);
+        node = water;
+    }
+    else if (type == "mirror")
+    {
+        MirrorNode* mirror = parent->create_child<MirrorNode>(name);
+        mirror->set_size(j.value("size", 50.f));
+        mirror->tint = ReadVec3(j, "tint", Vec3(0.05f, 0.05f, 0.06f));
+        mirror->reflectivity = j.value("reflectivity", 0.15f);
+        node = mirror;
+    }
+    else if (type == "grass_system")
+    {
+        std::string typeName = j.value("grass_type", std::string("cross"));
+        GrassSystemNode::GrassType gtype = typeName == "tricross" ? GrassSystemNode::GrassType::TriCross
+                                           : typeName == "single"  ? GrassSystemNode::GrassType::Single
+                                                                    : GrassSystemNode::GrassType::Cross;
+        int maxClumps = j.value("max_clumps", 4000);
+        GrassSystemNode* grass = parent->create_child<GrassSystemNode>(name, maxClumps, gtype);
+        grass->set_wind(ReadVec3(j, "wind_dir", Vec3(1.f, 0.f, 0.3f)), j.value("wind_strength", 0.12f),
+                        j.value("wind_speed", 1.8f));
+        grass->set_cutout(j.value("cutout", 0.5f));
+        grass->set_light(ReadVec3(j, "light_dir", Vec3(-0.5f, -1.f, -0.35f)),
+                         ReadVec3(j, "light_color", Vec3(1.f, 1.f, 1.f)), j.value("ambient", 0.4f));
+        if (j.contains("texture"))
+            grass->texture = assets::AssetManager::instance().getTexture(j["texture"].get<std::string>().c_str());
+        if (j.contains("clumps") && j["clumps"].is_array())
+        {
+            std::vector<GrassSystemNode::Clump> clumps;
+            for (const json& cj : j["clumps"])
+            {
+                GrassSystemNode::Clump c;
+                c.pos = ReadVec3(cj, "pos", Vec3(0.f, 0.f, 0.f));
+                if (cj.contains("size") && cj["size"].is_array() && cj["size"].size() == 2)
+                    c.size = Vec2(cj["size"][0].get<float>(), cj["size"][1].get<float>());
+                c.color = ReadVec4(cj, "color", Vec4(1.f, 1.f, 1.f, 1.f));
+                clumps.push_back(c);
+            }
+            grass->set_clumps(clumps);
+            grass->build();
+        }
+        node = grass;
+    }
+    else if (type == "waypoint")
+    {
+        WayPointNode* wp = parent->create_child<WayPointNode>(name);
+        wp->closed = j.value("closed", false);
+        if (j.contains("points") && j["points"].is_array())
+        {
+            std::vector<Vec3> pts;
+            for (const json& pj : j["points"])
+                pts.push_back(Vec3(pj[0].get<float>(), pj[1].get<float>(), pj[2].get<float>()));
+            wp->set_points(pts);
+        }
+        node = wp;
+    }
     else
     {
         node = parent->create_child<Node3D>(name);
@@ -294,27 +821,74 @@ const char* PrimitiveTypeName(PrimitiveType type)
         case PrimitiveType::Cone: return "cone";
         case PrimitiveType::Capsule: return "capsule";
         case PrimitiveType::Torus: return "torus";
+        case PrimitiveType::Heightfield: return "heightfield";
     }
     return "cube";
 }
 
-MeshInstance* CreatePrimitiveMeshInstance(Node* parent, PrimitiveType type, const std::string& name)
+PrimitiveDims DefaultPrimitiveDims(PrimitiveType type)
 {
-    std::string assetName = UniqueAssetName(name);
-    Mesh* mesh = CreatePrimitiveMesh(type, assetName, nullptr);
+    switch (type)
+    {
+        case PrimitiveType::Cube: return PrimitiveDims(1.f, 1.f, 1.f);
+        case PrimitiveType::Sphere: return PrimitiveDims(0.5f, 0.5f, 0.5f, 16, 24);
+        case PrimitiveType::Plane: return PrimitiveDims(2.f, 2.f, 0.f, 1, 1, 1.f);
+        case PrimitiveType::Cylinder: return PrimitiveDims(0.5f, 1.f, 0.f, 0, 24);
+        case PrimitiveType::Cone: return PrimitiveDims(0.5f, 1.f, 0.f, 0, 24);
+        case PrimitiveType::Capsule: return PrimitiveDims(0.4f, 1.f, 0.f, 8, 24);
+        case PrimitiveType::Torus: return PrimitiveDims(0.5f, 0.2f, 0.f, 24, 12);
+        case PrimitiveType::Heightfield: return PrimitiveDims(1.f, 0.f, 0.f, 0, 0, 1.f, std::string(), 5.f);
+    }
+    return PrimitiveDims();
+}
+
+Mesh* CreatePrimitiveMeshAsset(PrimitiveType type, const std::string& baseName, const PrimitiveDims& dims)
+{
+    Mesh* mesh = BuildPrimitiveMesh(type, UniqueAssetName(baseName), dims);
     if (!mesh) return nullptr;
     mesh->upload();
+    return mesh;
+}
+
+MeshInstance* CreatePrimitiveMeshInstance(Node* parent, PrimitiveType type, const std::string& name,
+                                          const PrimitiveDims* dims)
+{
+    PrimitiveDims actualDims = dims ? *dims : DefaultPrimitiveDims(type);
+    Mesh* mesh = CreatePrimitiveMeshAsset(type, name, actualDims);
+    if (!mesh) return nullptr;
 
     MeshInstance* inst = parent->create_child<MeshInstance>(name);
     inst->set_mesh(mesh);
     inst->set_primitive_name(PrimitiveTypeName(type));
+    inst->primitive_dims = Vec3(actualDims.x, actualDims.y, actualDims.z);
+    inst->primitive_seg_a = actualDims.segments_a;
+    inst->primitive_seg_b = actualDims.segments_b;
+    inst->primitive_uv_tiles = actualDims.uv_tiles;
+    inst->primitive_heightmap = actualDims.heightmap;
+    inst->primitive_height_scale = actualDims.height_scale;
     return inst;
 }
 
 MeshInstance* CreateAssetMeshInstance(Node* parent, const std::string& name, const std::string& assetName)
 {
-    Mesh* mesh = assets::AssetManager::instance().getMesh(assetName.c_str());
+    assets::AssetManager& assets = assets::AssetManager::instance();
+    Mesh* mesh = assets.getMesh(assetName.c_str());
     if (!mesh) return nullptr;
+
+    // an MD2/MD3 asset (see AssetImporter::IsMorphMeshFile) has cached
+    // keyframe data under its own asset name — build the animated
+    // subclass instead of a plain MeshInstance so it deforms from frame 1.
+    // MorphMeshInstance deliberately has no own ClassType (see its own
+    // header comment — it inherits NT_MESHINSTANCE on purpose), so it must
+    // be detected here at CREATE time, not later via as<T>()/is_a().
+    if (const MorphKeyframes* anim = assets.getMorphKeyframes(assetName.c_str()))
+    {
+        MorphMeshInstance* inst = parent->create_child<MorphMeshInstance>(name);
+        const MorphTags* tags = assets.getMorphTags(assetName.c_str());
+        inst->set_anim_data(mesh, *anim, tags ? *tags : MorphTags());
+        inst->set_asset_name(assetName);
+        return inst;
+    }
 
     MeshInstance* inst = parent->create_child<MeshInstance>(name);
     inst->set_mesh(mesh);

@@ -82,7 +82,15 @@ Mesh* assets::AssetManager::load_md2_mesh(const char* name, const char* path, Mo
     if (!name || !path) return nullptr;
 
     Mesh* existing = getMesh(name);
-    if (existing) return existing;
+    if (existing)
+    {
+        // outAnim/outTags used to come back empty on this path — a second
+        // load_md2_mesh call for an already-loaded name (e.g. creating a
+        // second instance from the same asset) silently lost the caller's
+        // animation data. The cache fixes it: same data as the first load.
+        if (const MorphKeyframes* cached = getMorphKeyframes(name)) outAnim = *cached;
+        return existing;
+    }
 
     scene::ByteArray b;
     if (!fs::getFilesystem().readFile(path, b))
@@ -261,5 +269,6 @@ Mesh* assets::AssetManager::load_md2_mesh(const char* name, const char* path, Mo
 
     printf("[MD2] '%s': verts=%u tris=%u frames=%d\n", path, (unsigned)nRender,
            (unsigned)(indices.size() / 3), numFrames);
+    cacheMorphData(name, outAnim, nullptr); // see AssetManager::getMorphKeyframes()
     return mesh;
 }

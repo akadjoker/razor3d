@@ -21,6 +21,11 @@
 #include <scene/MeshInstance.hpp>
 #include <scene/AssetManager.hpp>
 #include <scene/Material.hpp>
+#include <scene/PBRMaterial.hpp>
+#include <scene/Mesh.hpp>
+#include <scene/MeshLoader.hpp>
+#include <scene/Filesystem.hpp>
+#include <scene/LensFlareNode.hpp>
 #include <filesystem>
 #include <vector>
 #include <cstdio>
@@ -159,6 +164,15 @@ void Editor::DrawDockspace()
         ImGui::DockBuilderDockWindow("Assets", dockBottom); // tabs with Console
 
         ImGui::DockBuilderFinish(dockspaceId);
+
+        // Viewport (the actual editing view) should be the default active
+        // tab over Game (a read-only preview) the first time this layout is
+        // ever built — DockBuilderDockWindow call order does NOT decide
+        // this (verified empirically), and SetWindowFocus() can't either
+        // from right here: the "Viewport" ImGuiWindow doesn't exist yet
+        // this frame (its own Begin() hasn't run once), so it silently
+        // no-ops. Deferred one frame instead, see its use below.
+        m_focusViewportNextFrame = true;
     }
 
     ImGui::DockSpace(dockspaceId, ImVec2(0.f, 0.f), ImGuiDockNodeFlags_None);
@@ -199,6 +213,11 @@ void Editor::DrawMainMenuBar()
         {
             m_pendingFileOp = PendingFileOp::ImportAsset;
             m_fileDialog.Open(ImGuiFileDialog::Mode::OpenFile, m_project->assets_path());
+        }
+        if (ImGui::MenuItem("Import Folder...", nullptr, false, m_project != nullptr))
+        {
+            m_pendingFileOp = PendingFileOp::ImportFolder;
+            m_fileDialog.Open(ImGuiFileDialog::Mode::ChooseFolder, BrowseStartDir());
         }
         ImGui::Separator();
         if (ImGui::MenuItem("Quit")) m_running = false;
@@ -286,6 +305,10 @@ void Editor::DrawFileDialog()
     {
         ImportAssetFile(result.path.string());
     }
+    else if (op == PendingFileOp::ImportFolder)
+    {
+        ImportAssetFolder(rootDir);
+    }
 }
 
 void Editor::ImportAssetFile(const std::string& sourcePath)
@@ -306,8 +329,17 @@ void Editor::ImportAssetFile(const std::string& sourcePath)
     if (std::filesystem::path(sourcePath) != std::filesystem::path(destPath))
         std::filesystem::copy_file(sourcePath, destPath, std::filesystem::copy_options::overwrite_existing, ec);
 
-    bool loaded = IsSupportedMeshFile(destPath) ? LoadMeshAsset(assetName, destPath) != nullptr
-                                                : LoadTextureAsset(assetName, destPath) != nullptr;
+    Mesh* loadedMesh = nullptr;
+    bool loaded;
+    if (IsSupportedMeshFile(destPath))
+    {
+        loadedMesh = LoadMeshAsset(assetName, destPath);
+        loaded = loadedMesh != nullptr;
+    }
+    else
+    {
+        loaded = LoadTextureAsset(assetName, destPath) != nullptr;
+    }
     if (ec || !loaded)
     {
         gl::Log::Error("Import Asset: failed to import '%s'", sourcePath.c_str());
@@ -315,7 +347,159 @@ void Editor::ImportAssetFile(const std::string& sourcePath)
         return;
     }
 
+    // a mesh loader (OBJ's map_Kd, etc.) can pull in its own textures
+    // straight into AssetManager without going through this function — make
+    // sure those end up tracked as real Project assets too, so they show up
+    // in the Assets panel and are selectable in the Inspector's texture
+    // pickers instead of silently reading as "None"
+    if (loadedMesh) RegisterMeshTextures(loadedMesh);
+
     m_project->Save();
+}
+
+void Editor::RegisterMeshTextures(Mesh* mesh)
+{
+    if (!m_project || !mesh) return;
+    for (Material* mat : mesh->materials())
+    {
+        if (!mat) continue;
+        RegisterExternalTexture(mat->diffuse);
+        RegisterExternalTexture(mat->detail);
+        if (PBRMaterial* pbr = mat->as<PBRMaterial>()) RegisterExternalTexture(pbr->normal_map);
+    }
+}
+
+void Editor::RegisterExternalTexture(gl::Texture* tex)
+{
+    if (!tex || !m_project) return;
+
+    for (const AssetEntry& e : m_project->assets())
+        if (assets::AssetManager::instance().getTexture(e.name.c_str()) == tex) return; // already tracked
+
+    std::string regName = assets::AssetManager::instance().nameForTexture(tex);
+    if (regName.empty()) return; // not a named registry entry (e.g. the shared checker fallback)
+
+    std::filesystem::path assetsRoot = std::filesystem::path(m_project->assets_path());
+    std::filesystem::path regPath(regName);
+    std::filesystem::path onDisk;
+    std::string stored;
+
+    if (regPath.is_absolute())
+    {
+        // some .mtl exporters bake absolute map_Kd paths straight into the
+        // file (seen in the wild, unlike the usual path-relative-to-the-
+        // .mtl convention) — the mesh loader just registers whatever it
+        // was given, so this can arrive as a machine-specific path that
+        // would silently break on a different PC. If it happens to live
+        // under this project's own assets_dir, store the relative form
+        // instead of the raw absolute one; otherwise there's no portable
+        // path to save, so skip registering it at all.
+        std::error_code relEc;
+        std::filesystem::path rel = std::filesystem::relative(regPath, assetsRoot, relEc);
+        if (relEc || rel.empty() || rel.native().compare(0, 2, "..") == 0) return;
+        onDisk = regPath;
+        stored = rel.generic_string();
+    }
+    else
+    {
+        onDisk = assetsRoot / regPath;
+        stored = regName;
+    }
+
+    std::error_code ec;
+    if (!std::filesystem::exists(onDisk, ec)) return; // can't locate it, nothing to register
+
+    m_project->assets().push_back(AssetEntry{stored, stored});
+}
+
+void Editor::ImportAssetFolder(const std::string& dirPath)
+{
+    if (!m_project) return;
+
+    std::error_code ec;
+    for (auto it = std::filesystem::recursive_directory_iterator(dirPath, ec);
+        it != std::filesystem::recursive_directory_iterator(); it.increment(ec))
+    {
+        if (ec) break;
+        if (it->is_directory(ec)) continue;
+        std::string path = it->path().string();
+        if (IsSupportedAssetFile(path)) ImportAssetFile(path);
+    }
+}
+
+// Shared by SaveMeshInstanceAsH3D (live edited MeshInstance) and
+// SaveAssetAsH3D (a Project asset, converted as-loaded, no instance
+// involved) — writes mesh+materials as a new .h3d Project asset and
+// returns the freshly reloaded Mesh*, or null on failure (already logged).
+Mesh* Editor::WriteMeshAsH3DAsset(const std::string& baseName, Mesh* mesh, const std::vector<Material*>& materials)
+{
+    if (!m_project || !mesh) return nullptr;
+
+    std::string assetName = m_project->AddAsset(baseName + ".h3d");
+    std::string destPath = m_project->asset_path(m_project->assets().back());
+
+    if (!MeshLoader::save(destPath.c_str(), *mesh, materials))
+    {
+        gl::Log::Error("Save as .h3d: failed to write '%s'", destPath.c_str());
+        m_project->assets().pop_back();
+        return nullptr;
+    }
+
+    Mesh* reloaded = assets::AssetManager::instance().loadMesh(assetName.c_str(), destPath.c_str());
+    if (!reloaded)
+    {
+        gl::Log::Error("Save as .h3d: wrote '%s' but failed to reload it", destPath.c_str());
+        m_project->assets().pop_back();
+        return nullptr;
+    }
+
+    RegisterMeshTextures(reloaded);
+    m_project->Save();
+    return reloaded;
+}
+
+void Editor::SaveMeshInstanceAsH3D(MeshInstance* mi)
+{
+    if (!m_project || !mi || !mi->get_mesh()) return;
+
+    std::string baseName = !mi->get_asset_name().empty()   ? mi->get_asset_name()
+                           : !mi->get_primitive_name().empty() ? mi->get_primitive_name()
+                                                                : mi->get_name();
+    if (baseName.empty()) baseName = "mesh";
+
+    Mesh* reloaded = WriteMeshAsH3DAsset(baseName, mi->get_mesh(), mi->get_materials());
+    if (!reloaded) return;
+
+    mi->set_mesh(reloaded);
+    mi->set_asset_name(m_project->assets().back().name);
+    mi->set_primitive_name(std::string());
+}
+
+void Editor::SaveAssetAsH3D(const std::string& assetName)
+{
+    if (!m_project) return;
+    Mesh* mesh = assets::AssetManager::instance().getMesh(assetName.c_str());
+    if (!mesh) return;
+
+    std::string baseName = std::filesystem::path(assetName).stem().string();
+    WriteMeshAsH3DAsset(baseName, mesh, mesh->materials());
+}
+
+void Editor::CreatePrimitiveOnInstance(MeshInstance* mi, PrimitiveType type, const PrimitiveDims& dims)
+{
+    if (!mi || mi->get_mesh()) return;
+
+    Mesh* mesh = CreatePrimitiveMeshAsset(type, mi->get_name(), dims);
+    if (!mesh) return;
+
+    mi->set_mesh(mesh);
+    mi->set_primitive_name(PrimitiveTypeName(type));
+    mi->primitive_dims = Vec3(dims.x, dims.y, dims.z);
+    mi->primitive_seg_a = dims.segments_a;
+    mi->primitive_seg_b = dims.segments_b;
+    mi->primitive_uv_tiles = dims.uv_tiles;
+    mi->primitive_heightmap = dims.heightmap;
+    mi->primitive_height_scale = dims.height_scale;
 }
 
 bool Editor::OpenProjectAt(const std::string& rootDir)
@@ -329,6 +513,11 @@ bool Editor::OpenProjectAt(const std::string& rootDir)
 
     ResetSceneState();
     m_sceneSettings = m_project->settings(); // sky/shadow/post-process are project-wide, not per scene
+    // lets any relative asset path (e.g. a Heightfield primitive's source
+    // image, stored project-relative for portability) resolve correctly
+    // through fs::getFilesystem() — same registered-search-folder mechanism
+    // demos already rely on, just pointed at this project's own assets
+    fs::getFilesystem().addFolder(m_project->assets_path().c_str());
     LoadProjectAssets(*m_project); // register imported meshes into AssetManager before any scene can reference them
     std::string path = m_project->active_scene_path();
     if (!path.empty()) LoadScene(m_scene, path);
@@ -349,6 +538,8 @@ void Editor::CreatePendingProject()
     m_project->settings() = m_sceneSettings; // whatever the New Project popup was left showing
     std::string firstScenePath = m_project->AddScene("Main");
     m_project->Save();
+
+    fs::getFilesystem().addFolder(m_project->assets_path().c_str()); // see OpenProjectAt's own call for why
 
     ResetSceneState();
     SaveScene(m_scene, firstScenePath); // persist the empty Main scene
@@ -504,6 +695,14 @@ void Editor::RunFrame(float dt)
     }
 
     DrawDockspace();
+
+    // one frame late on purpose — see the set site's comment in
+    // DrawDockspace(), the "Viewport" ImGuiWindow has to exist first
+    if (m_focusViewportNextFrame)
+    {
+        ImGui::SetWindowFocus("Viewport");
+        m_focusViewportNextFrame = false;
+    }
 
     for (EditorPanel* p : m_panels)
         if (p->active()) p->OnImGui();

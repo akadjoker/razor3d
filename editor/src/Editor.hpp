@@ -10,9 +10,11 @@
 #include "Project.hpp"
 #include "ProjectSettings.hpp"
 #include "ImGuiFileDialog.h"
+#include <scene/SceneSerializer.hpp>
 
 class EditorPanel;
 class Node;
+namespace gl { class Texture; }
 
 // Owns the edited Scene + its SceneRenderer, current selection, the
 // undo/redo stack, and every dockable panel. Its per-frame function
@@ -40,7 +42,62 @@ public:
     // Selection is deliberately NOT undoable (see Command.hpp) — plain
     // state, set by HierarchyPanel, read by InspectorPanel/ViewportPanel.
     Node* selected() const { return m_selected; }
-    void set_selected(Node* node) { m_selected = node; }
+    void set_selected(Node* node)
+    {
+        m_selected = node;
+        m_selectedSurface = -1; // a previous mesh's surface index means nothing on a different node
+        m_selectedWaypoint = -1; // same idea, for WayPointNode's point list
+    }
+
+    // Blender-style 3D cursor — ViewportPanel moves it (Shift+Click), and
+    // HierarchyPanel's Create menu spawns new nodes here instead of always
+    // at the world origin. Not undoable, same reasoning as selection above.
+    const Vec3& cursor_pos() const { return m_cursorPos; }
+    void set_cursor_pos(const Vec3& pos) { m_cursorPos = pos; }
+
+    // Which Surface of the selected MeshInstance's mesh the Inspector's
+    // Surfaces list has picked, -1 = none — ViewportPanel draws that one
+    // surface's bounds highlighted. Reset whenever selection changes so a
+    // stale index from a previous mesh never leaks onto another one.
+    int selected_surface() const { return m_selectedSurface; }
+    void set_selected_surface(int index) { m_selectedSurface = index; }
+
+    // Which point of the selected WayPointNode is being edited, -1 = none
+    // (whole-node gizmo instead) — set by the Inspector's point list or by
+    // clicking a point marker directly in the Viewport. Same "reset on
+    // selection change" precedent as selected_surface() above.
+    int selected_waypoint() const { return m_selectedWaypoint; }
+    void set_selected_waypoint(int index) { m_selectedWaypoint = index; }
+
+    // Grass paint tool state — toggled from the Inspector's Grass System
+    // section, consumed by ViewportPanel while the selected node is a
+    // GrassSystemNode (see the paint stroke handling in ViewportPanel.cpp).
+    // Not undoable itself (it's a tool mode, same tier as selection); the
+    // clumps a stroke actually adds ARE undoable, one command per stroke.
+    bool grass_paint_active() const { return m_grassPaintActive; }
+    void set_grass_paint_active(bool active) { m_grassPaintActive = active; }
+    float& grass_brush_radius() { return m_grassBrushRadius; }
+    float& grass_brush_density() { return m_grassBrushDensity; } // clumps added per paint tick
+    float& grass_brush_min_size() { return m_grassBrushMinSize; }
+    float& grass_brush_max_size() { return m_grassBrushMaxSize; }
+
+    // Writes `mi`'s current mesh+materials out as a new .h3d Project asset
+    // (MeshLoader::save) and switches `mi` onto the freshly-saved copy. A
+    // no-op without a Project or a mesh to save.
+    void SaveMeshInstanceAsH3D(class MeshInstance* mi);
+
+    // Converts an already-imported Project asset (obj/3ds/ms3d/b3d) to a
+    // new .h3d asset, as currently loaded (no per-instance edits, since an
+    // asset by itself has none) — called from AssetsPanel's right-click
+    // menu on a known mesh format.
+    void SaveAssetAsH3D(const std::string& assetName);
+
+    // Builds a primitive mesh (see SceneSerializer::CreatePrimitiveMeshAsset)
+    // and assigns it to `mi`, which must not already have a mesh — called
+    // once from the Inspector's shape/dims picker Create button. No-op if
+    // `mi` already has a mesh (the button that calls this is disabled in
+    // that case, but this guards the API itself too, not just the UI).
+    void CreatePrimitiveOnInstance(class MeshInstance* mi, PrimitiveType type, const PrimitiveDims& dims);
 
     // Sky/ambient/shadow knobs — per-scene, saved/loaded as part of the
     // scene file (see SceneSerializer). SettingsPanel edits this directly
@@ -55,6 +112,7 @@ public:
 private:
     void RunFrame(float dt);
     void DrawDockspace();
+    bool m_focusViewportNextFrame = false; // see its set site in DrawDockspace()
     void DrawMainMenuBar();
     void DrawFileDialog();
     void DrawNewSceneNamePopup();
@@ -66,6 +124,11 @@ private:
     void ResetSceneState(); // release_gpu + clear + drop selection/undo history, no save/load
     bool OpenProjectAt(const std::string& rootDir); // used by Open Project, Recent Projects, and auto-reopen on launch
     void ImportAssetFile(const std::string& sourcePath); // copies into the project's assets dir, registers + loads it
+    void ImportAssetFolder(const std::string& dirPath); // ImportAssetFile() for every supported file found under dirPath (recursive)
+    void RegisterMeshTextures(class Mesh* mesh); // registers a just-loaded mesh's own texture loads (e.g. OBJ map_Kd) as Project assets if not already tracked
+    void RegisterExternalTexture(gl::Texture* tex); // helper for the above, one texture at a time
+    class Mesh* WriteMeshAsH3DAsset(const std::string& baseName, class Mesh* mesh,
+                                    const std::vector<class Material*>& materials); // shared by SaveMeshInstanceAsH3D/SaveAssetAsH3D
     std::filesystem::path BrowseStartDir() const; // AppSettings' last browsed folder, falling back to cwd
 
     SDL_Window* m_window;
@@ -77,6 +140,12 @@ private:
     CommandStack m_commands;
     ProjectSettings m_sceneSettings;
     Node* m_selected = nullptr; // currently selected node in Hierarchy/Inspector/gizmo; null = none
+    Vec3 m_cursorPos = Vec3(0.f, 0.f, 0.f); // Blender-style 3D cursor, see cursor_pos()
+    int m_selectedSurface = -1; // see selected_surface()
+    int m_selectedWaypoint = -1; // see selected_waypoint()
+    bool m_grassPaintActive = false;
+    float m_grassBrushRadius = 3.f, m_grassBrushDensity = 6.f;
+    float m_grassBrushMinSize = 0.6f, m_grassBrushMaxSize = 1.2f;
 
     std::vector<EditorPanel*> m_panels; // owns every panel; see BuildPanels() in Editor.cpp
     void BuildPanels();
@@ -87,7 +156,7 @@ private:
 
     Project* m_project = nullptr;
     ImGuiFileDialog m_fileDialog;
-    enum class PendingFileOp { None, NewProject, OpenProject, ImportAsset } m_pendingFileOp = PendingFileOp::None;
+    enum class PendingFileOp { None, NewProject, OpenProject, ImportAsset, ImportFolder } m_pendingFileOp = PendingFileOp::None;
     bool m_showNewSceneNamePopup = false;
     char m_newSceneNameBuf[128] = "Scene";
 

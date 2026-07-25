@@ -10,11 +10,29 @@
 #include <scene/Material.hpp>
 #include <scene/Camera3D.hpp>
 #include <scene/LightNode.hpp>
+#include <scene/LensFlareNode.hpp>
+#include <scene/BillboardNode.hpp>
+#include <scene/WaterNode.hpp>
+#include <scene/OceanNode.hpp>
+#include <scene/MirrorNode.hpp>
+#include <scene/GrassSystemNode.hpp>
+#include <scene/WayPointNode.hpp>
+#include <scene/MorphMeshInstance.hpp>
+#include <scene/Behavior.hpp>
+#include <scene/FreeFlyBehavior.hpp>
+#include <scene/OrbitBehavior.hpp>
+#include <scene/FollowBehavior.hpp>
+#include <scene/OscillateBehavior.hpp>
+#include <scene/RotatorBehavior.hpp>
+#include <scene/MayaBehavior.hpp>
+#include <scene/CharacterBehavior.hpp>
 #include <scene/ReflectiveMaterial.hpp>
 #include <scene/PBRMaterial.hpp>
 #include <scene/AssetManager.hpp>
+#include <scene/SceneSerializer.hpp>
 #include <coregl/gl_texture.hpp>
 #include <cstdio>
+#include <algorithm>
 
 // Combo of the project's imported texture assets (+ "None") — reverse-looks
 // up texRef's current name by pointer scan (AssetManager has no
@@ -187,10 +205,48 @@ void InspectorPanel::DrawMaterial(MeshInstance* mesh)
 
     if (!ImGuiPropertyGrid::Section("Material")) return;
 
+    // which slot is being edited below — driven by the Surfaces list when
+    // there is one, otherwise by the plain combo further down
     static int slot = 0;
-    if (mats.size() > 1)
+
+    const Mesh* geo = mesh->get_mesh();
+    const std::vector<Surface>* surfaces = geo ? &geo->surfaces() : nullptr;
+
+    if (surfaces && surfaces->size() > 1)
     {
-        if (slot >= (int)mats.size()) slot = 0;
+        // one row per actual submesh, not per unique material — several
+        // surfaces can point at the same slot, and picking either one
+        // edits that shared Material below (same as two Unity submeshes
+        // sharing one material asset). The Editor tracks the picked index
+        // (reset to -1 whenever selection changes) so ViewportPanel can
+        // draw that one surface's bounds highlighted.
+        int surfaceIndex = m_editor->selected_surface();
+        if (surfaceIndex < 0 || surfaceIndex >= (int)surfaces->size()) surfaceIndex = 0;
+        ImGui::TextUnformatted("Surfaces");
+        float listHeight = ImGui::GetTextLineHeightWithSpacing() * (float)std::min<size_t>(surfaces->size(), 6);
+        if (ImGui::BeginListBox("##surfaces", ImVec2(-FLT_MIN, listHeight)))
+        {
+            for (int i = 0; i < (int)surfaces->size(); ++i)
+            {
+                const Surface& s = (*surfaces)[i];
+                char label[64];
+                std::snprintf(label, sizeof(label), "Surface %d  (%u tris, Material %d)", i, s.index_count / 3,
+                              s.material_slot);
+                if (ImGui::Selectable(label, i == surfaceIndex))
+                {
+                    m_editor->set_selected_surface(i);
+                    slot = s.material_slot;
+                }
+            }
+            ImGui::EndListBox();
+        }
+        slot = (*surfaces)[surfaceIndex].material_slot;
+    }
+    else if (mats.size() > 1)
+    {
+        // no per-surface breakdown to show (e.g. a hand-built Mesh with no
+        // Surface data) but still more than one material slot — fall back
+        // to a plain slot picker
         ImGuiPropertyGrid::Begin("material_slot_grid");
         ImGuiPropertyGrid::Label("Slot");
         if (ImGui::BeginCombo("##materialslot", ("Material " + std::to_string(slot)).c_str()))
@@ -201,11 +257,8 @@ void InspectorPanel::DrawMaterial(MeshInstance* mesh)
         }
         ImGuiPropertyGrid::End();
     }
-    else
-    {
-        slot = 0;
-    }
 
+    if (slot >= (int)mats.size()) slot = 0;
     Material* mat = mats[slot];
     if (!mat) return;
 
@@ -272,6 +325,165 @@ void InspectorPanel::DrawMaterial(MeshInstance* mesh)
         DrawTextureCombo(m_editor, "Normal Map", pbr->normal_map);
     }
 
+    ImGuiPropertyGrid::End();
+}
+
+// Shown only while a MeshInstance has no mesh yet (e.g. freshly created via
+// Hierarchy > Create > Special Nodes > Mesh Instance) — pick a shape, tweak
+// its dimensions, Create builds the actual mesh. Once a mesh exists this
+// whole block is gone (DrawMesh below doesn't call it any more), same
+// effect as the Create button becoming permanently unusable, just without
+// leaving dead disabled UI sitting around afterward. No re-parametrize-in-
+// place for v1 — delete + recreate the node to change shape/dims later.
+void InspectorPanel::DrawPrimitiveCreator(MeshInstance* mesh)
+{
+    static const char* kShapeLabels[] = {"Cube",    "Sphere", "Plane",  "Cylinder",
+                                         "Cone",    "Capsule", "Torus", "Heightfield"};
+    static const PrimitiveType kShapeTypes[] = {
+        PrimitiveType::Cube,     PrimitiveType::Sphere, PrimitiveType::Plane,      PrimitiveType::Cylinder,
+        PrimitiveType::Cone,     PrimitiveType::Capsule, PrimitiveType::Torus,     PrimitiveType::Heightfield};
+    const int kShapeCount = 8;
+
+    static MeshInstance* lastMesh = nullptr;
+    static int shapeIndex = 0;
+    static PrimitiveDims dims;
+    if (mesh != lastMesh)
+    {
+        lastMesh = mesh;
+        shapeIndex = 0;
+        dims = DefaultPrimitiveDims(kShapeTypes[shapeIndex]);
+    }
+
+    Project* project = m_editor->project();
+
+    ImGuiPropertyGrid::Begin("primitive_creator_grid");
+    ImGuiPropertyGrid::Label("Shape");
+    if (ImGui::BeginCombo("##shape", kShapeLabels[shapeIndex]))
+    {
+        for (int i = 0; i < kShapeCount; ++i)
+            if (ImGui::Selectable(kShapeLabels[i], i == shapeIndex))
+            {
+                shapeIndex = i;
+                dims = DefaultPrimitiveDims(kShapeTypes[i]); // fresh defaults, incl. segment counts, per shape
+            }
+        ImGui::EndCombo();
+    }
+
+    PrimitiveType type = kShapeTypes[shapeIndex];
+    switch (type)
+    {
+        case PrimitiveType::Cube:
+            ImGuiPropertyGrid::DragFloat("Width", &dims.x, 0.05f, 0.01f, 1000.f);
+            ImGuiPropertyGrid::DragFloat("Height", &dims.y, 0.05f, 0.01f, 1000.f);
+            ImGuiPropertyGrid::DragFloat("Depth", &dims.z, 0.05f, 0.01f, 1000.f);
+            break;
+        case PrimitiveType::Sphere:
+            ImGuiPropertyGrid::DragFloat("Radius", &dims.x, 0.05f, 0.01f, 1000.f);
+            ImGuiPropertyGrid::DragInt("Rings", &dims.segments_a, 0.2f, 3, 128);
+            ImGuiPropertyGrid::DragInt("Slices", &dims.segments_b, 0.2f, 3, 128);
+            break;
+        case PrimitiveType::Plane:
+            ImGuiPropertyGrid::DragFloat("Width", &dims.x, 0.05f, 0.01f, 1000.f);
+            ImGuiPropertyGrid::DragFloat("Depth", &dims.y, 0.05f, 0.01f, 1000.f);
+            ImGuiPropertyGrid::DragFloat("UV Tiles", &dims.uv_tiles, 0.1f, 0.01f, 1000.f);
+            ImGuiPropertyGrid::DragInt("Segments X", &dims.segments_a, 0.2f, 1, 256);
+            ImGuiPropertyGrid::DragInt("Segments Z", &dims.segments_b, 0.2f, 1, 256);
+            break;
+        case PrimitiveType::Cylinder:
+        case PrimitiveType::Cone:
+            ImGuiPropertyGrid::DragFloat("Radius", &dims.x, 0.05f, 0.01f, 1000.f);
+            ImGuiPropertyGrid::DragFloat("Height", &dims.y, 0.05f, 0.01f, 1000.f);
+            ImGuiPropertyGrid::DragInt("Slices", &dims.segments_b, 0.2f, 3, 128);
+            break;
+        case PrimitiveType::Capsule:
+            ImGuiPropertyGrid::DragFloat("Radius", &dims.x, 0.05f, 0.01f, 1000.f);
+            ImGuiPropertyGrid::DragFloat("Height", &dims.y, 0.05f, 0.01f, 1000.f);
+            ImGuiPropertyGrid::DragInt("Rings", &dims.segments_a, 0.2f, 2, 128);
+            ImGuiPropertyGrid::DragInt("Slices", &dims.segments_b, 0.2f, 3, 128);
+            break;
+        case PrimitiveType::Torus:
+            ImGuiPropertyGrid::DragFloat("Major Radius", &dims.x, 0.05f, 0.01f, 1000.f);
+            ImGuiPropertyGrid::DragFloat("Minor Radius", &dims.y, 0.05f, 0.01f, 1000.f);
+            ImGuiPropertyGrid::DragInt("Major Segments", &dims.segments_a, 0.2f, 3, 128);
+            ImGuiPropertyGrid::DragInt("Minor Segments", &dims.segments_b, 0.2f, 3, 128);
+            break;
+        case PrimitiveType::Heightfield:
+        {
+            ImGuiPropertyGrid::Label("Heightmap");
+            std::string current = dims.heightmap.empty() ? "None" : dims.heightmap;
+            if (ImGui::BeginCombo("##heightmap", current.c_str()))
+            {
+                if (project)
+                    for (const AssetEntry& e : project->assets())
+                    {
+                        if (!IsSupportedTextureFile(e.relativePath)) continue;
+                        if (ImGui::Selectable(e.relativePath.c_str(), dims.heightmap == e.relativePath))
+                            dims.heightmap = e.relativePath;
+                    }
+                ImGui::EndCombo();
+            }
+            ImGuiPropertyGrid::DragFloat("Cell Size", &dims.x, 0.01f, 0.001f, 100.f);
+            ImGuiPropertyGrid::DragFloat("Height Scale", &dims.height_scale, 0.1f, 0.f, 1000.f);
+            ImGuiPropertyGrid::DragFloat("UV Tiles", &dims.uv_tiles, 0.1f, 0.01f, 1000.f);
+            break;
+        }
+    }
+    ImGuiPropertyGrid::End();
+
+    // a Heightfield with no image picked has nothing to build from —
+    // CreatePrimitiveMeshAsset would just fail and log an error, so catch
+    // it here instead and tell the user why the button won't do anything
+    bool canCreate = type != PrimitiveType::Heightfield || !dims.heightmap.empty();
+    if (!canCreate) ImGui::BeginDisabled();
+    if (ImGui::Button("Create", ImVec2(-FLT_MIN, 0)))
+    {
+        m_editor->CreatePrimitiveOnInstance(mesh, type, dims);
+        lastMesh = nullptr; // force the static state above to reset if this same instance is ever blank again
+    }
+    if (!canCreate) ImGui::EndDisabled();
+    if (!canCreate && ImGui::IsItemHovered()) ImGui::SetTooltip("Pick a heightmap image first");
+}
+
+// Lets a MeshInstance be reassigned to a different imported mesh asset after
+// creation (mirrors DrawTextureCombo) — primitives (empty asset_name) show
+// as "Primitive: <name>" and aren't in the combo, only imported assets are
+void InspectorPanel::DrawMesh(MeshInstance* mesh)
+{
+    if (!ImGuiPropertyGrid::Section("Mesh")) return;
+
+    if (!mesh->get_mesh())
+    {
+        DrawPrimitiveCreator(mesh);
+        ImGui::Separator();
+    }
+
+    Project* project = m_editor->project();
+
+    std::string current = mesh->get_asset_name().empty()
+        ? (mesh->get_primitive_name().empty() ? "None" : "Primitive: " + mesh->get_primitive_name())
+        : mesh->get_asset_name();
+
+    ImGuiPropertyGrid::Begin("mesh_grid");
+    ImGuiPropertyGrid::Label("Asset");
+    if (ImGui::BeginCombo("##mesh_asset", current.c_str()))
+    {
+        if (project)
+            for (const AssetEntry& e : project->assets())
+            {
+                if (!IsSupportedMeshFile(e.relativePath)) continue;
+                if (ImGui::Selectable(e.name.c_str(), mesh->get_asset_name() == e.name))
+                {
+                    Mesh* m = assets::AssetManager::instance().getMesh(e.name.c_str());
+                    if (m)
+                    {
+                        mesh->set_mesh(m);
+                        mesh->set_asset_name(e.name);
+                        mesh->set_primitive_name(std::string());
+                    }
+                }
+            }
+        ImGui::EndCombo();
+    }
     ImGuiPropertyGrid::End();
 }
 
@@ -374,6 +586,487 @@ void InspectorPanel::DrawLight(LightNode* light)
     ImGuiPropertyGrid::End();
 }
 
+void InspectorPanel::DrawBillboard(BillboardNode* bb)
+{
+    if (!ImGuiPropertyGrid::Section("Billboard")) return;
+
+    ImGuiPropertyGrid::Begin("billboard_grid");
+
+    DrawTextureCombo(m_editor, "Texture", bb->texture);
+
+    Vec2 size = bb->get_size();
+    bool sizeChanged = ImGuiPropertyGrid::DragFloat("Width", &size.x, 0.05f, 0.01f, 1000.f);
+    sizeChanged |= ImGuiPropertyGrid::DragFloat("Height", &size.y, 0.05f, 0.01f, 1000.f);
+    if (sizeChanged) bb->set_size(size);
+
+    Vec4 color = bb->get_color();
+    ImGuiPropertyGrid::Label("Color");
+    if (ImGui::ColorEdit4("##bbcolor", &color.x,
+                          ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_PickerHueWheel))
+        bb->set_color(color);
+
+    static const char* kViewModes[] = {"Free", "Upright", "Fixed"};
+    int viewMode = (int)bb->view_mode();
+    ImGuiPropertyGrid::Label("View Mode");
+    if (ImGui::Combo("##bbviewmode", &viewMode, kViewModes, 3)) bb->set_view_mode((BillboardViewMode)viewMode);
+
+    static const char* kBlendModes[] = {"Alpha", "Additive"};
+    int blend = bb->blend == ParticleBlendMode::Additive ? 1 : 0;
+    ImGuiPropertyGrid::Label("Blend");
+    if (ImGui::Combo("##bbblend", &blend, kBlendModes, 2))
+        bb->blend = blend == 1 ? ParticleBlendMode::Additive : ParticleBlendMode::Alpha;
+
+    ImGuiPropertyGrid::Checkbox("Depth Test", &bb->depthTest);
+
+    ImGuiPropertyGrid::End();
+
+    // atlas rect/flip-book animation (set_uv_rect/set_atlas_grid/
+    // set_animated_grid) isn't exposed yet — a full-texture quad is the
+    // whole v1 scope, same "simple" framing as DrawLensFlare below
+}
+
+// OceanNode is-a WaterNode (see OceanNode.hpp) — dispatch on the exact
+// node type (get_type(), not as<>()) so a plain Water doesn't also match
+// here and vice versa, same idea as SceneSerializer::SaveNode.
+void InspectorPanel::DrawWater(WaterNode* water)
+{
+    bool isOcean = water->get_type() == NT_OCEAN;
+    if (!ImGuiPropertyGrid::Section(isOcean ? "Ocean" : "Water")) return;
+
+    ImGuiPropertyGrid::Begin("water_grid");
+
+    float size = water->get_size();
+    if (ImGuiPropertyGrid::DragFloat("Size (half-extent)", &size, 0.5f, 1.f, 10000.f)) water->set_size(size);
+
+    if (!isOcean)
+    {
+        Vec3 color = water->water_color;
+        ImGuiPropertyGrid::Label("Water Color");
+        if (ImGui::ColorEdit3("##watercolor", &color.x,
+                              ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_PickerHueWheel))
+            water->water_color = color;
+        ImGuiPropertyGrid::DragFloat("Wave Speed", &water->wave_speed, 0.001f, 0.f, 1.f);
+        ImGuiPropertyGrid::DragFloat("Distortion", &water->distortion, 0.001f, 0.f, 1.f);
+        ImGuiPropertyGrid::DragFloat("Wave Tiling", &water->wave_tiling, 0.1f, 0.1f, 100.f);
+        ImGuiPropertyGrid::DragFloat("Color Mix", &water->color_mix, 0.01f, 0.f, 1.f);
+    }
+    else
+    {
+        OceanNode* ocean = static_cast<OceanNode*>(water);
+        Vec4 color = ocean->ocean_color;
+        ImGuiPropertyGrid::Label("Ocean Color");
+        if (ImGui::ColorEdit3("##oceancolor", &color.x,
+                              ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_PickerHueWheel))
+        {
+            color.w = ocean->ocean_color.w;
+            ocean->ocean_color = color;
+        }
+        ImGuiPropertyGrid::DragFloat("Color Blend", &ocean->color_blend, 0.01f, 0.f, 1.f);
+        ImGuiPropertyGrid::DragFloat("Bump Strength", &ocean->bump_strength, 0.001f, 0.f, 1.f);
+        ImGuiPropertyGrid::DragFloat("Bump UV Scale", &ocean->bump_uv_scale, 0.1f, 0.1f, 200.f);
+        ImGuiPropertyGrid::DragFloat("Wind Force", &ocean->wind_force, 0.001f, 0.f, 1.f);
+        ImGuiPropertyGrid::Label("Wind Dir");
+        ImGui::DragFloat2("##winddir", &ocean->wind_dir.x, 0.01f);
+        ImGuiPropertyGrid::DragFloat("Depth Scale", &ocean->depth_scale, 0.5f, 0.1f, 1000.f);
+        ImGuiPropertyGrid::DragFloat("Shore Fade", &ocean->shore_fade, 0.05f, 0.f, 50.f);
+        ImGuiPropertyGrid::DragFloat("Foam Range", &ocean->foam_range, 0.1f, 0.f, 100.f);
+        ImGuiPropertyGrid::DragFloat("Foam Scale", &ocean->foam_scale, 0.001f, 0.001f, 5.f);
+        ImGuiPropertyGrid::DragFloat("Foam Speed", &ocean->foam_speed, 0.001f, 0.f, 1.f);
+        ImGuiPropertyGrid::DragFloat("Foam Intensity", &ocean->foam_intensity, 0.01f, 0.f, 1.f);
+        ImGuiPropertyGrid::DragInt("Grid Resolution", &ocean->grid_resolution, 1.f, 8, 512);
+
+        DrawTextureCombo(m_editor, "Bump Texture", ocean->bump);
+        DrawTextureCombo(m_editor, "Foam Texture", ocean->foam);
+
+        // 4 Gerstner waves (dir x, dir y, steepness, wavelength) — exposed
+        // as a raw Vec4 each, matching OceanNode.hpp's own field comments;
+        // no per-field labels beyond that, this is already a lot of knobs
+        ImGuiPropertyGrid::Label("Wave 1 (dir.x/dir.y/steep/len)");
+        ImGui::DragFloat4("##wave1", &ocean->wave1.x, 0.05f);
+        ImGuiPropertyGrid::Label("Wave 2");
+        ImGui::DragFloat4("##wave2", &ocean->wave2.x, 0.05f);
+        ImGuiPropertyGrid::Label("Wave 3");
+        ImGui::DragFloat4("##wave3", &ocean->wave3.x, 0.05f);
+        ImGuiPropertyGrid::Label("Wave 4");
+        ImGui::DragFloat4("##wave4", &ocean->wave4.x, 0.05f);
+        ImGuiPropertyGrid::DragFloat("Wave Height", &ocean->wave_height, 0.005f, 0.f, 2.f);
+    }
+
+    ImGuiPropertyGrid::End();
+}
+
+void InspectorPanel::DrawGrassSystem(GrassSystemNode* grass)
+{
+    if (!ImGuiPropertyGrid::Section("Grass System")) return;
+
+    ImGuiPropertyGrid::Begin("grass_grid");
+
+    DrawTextureCombo(m_editor, "Texture", grass->texture);
+
+    static const char* kGrassTypes[] = {"Single", "Cross", "TriCross"};
+    int grassType = (int)grass->grass_type();
+    ImGuiPropertyGrid::Label("Blade Type");
+    if (ImGui::Combo("##grasstype", &grassType, kGrassTypes, 3))
+    {
+        // GrassSystemNode has no setter — recreate in place with the same
+        // clumps, same "no in-place shape switch" limit as a primitive
+        // MeshInstance (see DrawPrimitiveCreator)
+        GrassSystemNode* fresh =
+            new GrassSystemNode(grass->get_name(), grass->max_clumps(), (GrassSystemNode::GrassType)grassType);
+        fresh->set_clumps(grass->clumps());
+        fresh->texture = grass->texture;
+        fresh->set_wind(grass->wind_dir(), grass->wind_strength(), grass->wind_speed());
+        fresh->set_cutout(grass->cutout());
+        fresh->set_light(grass->light_dir(), grass->light_color(), grass->ambient());
+        fresh->build();
+        fresh->set_position(grass->get_position());
+        fresh->set_euler(grass->get_euler());
+        fresh->set_scale(grass->get_scale());
+        Node* parent = grass->get_parent();
+        parent->remove_child(grass);
+        parent->add_child(fresh);
+        m_editor->set_selected(fresh);
+        delete grass;
+        return; // `grass` is dangling past this point
+    }
+
+    Vec3 windDir = grass->wind_dir();
+    ImGuiPropertyGrid::Label("Wind Dir");
+    bool windChanged = ImGui::DragFloat3("##grasswinddir", &windDir.x, 0.01f);
+    float windStrength = grass->wind_strength(), windSpeed = grass->wind_speed();
+    windChanged |= ImGuiPropertyGrid::DragFloat("Wind Strength", &windStrength, 0.005f, 0.f, 5.f);
+    windChanged |= ImGuiPropertyGrid::DragFloat("Wind Speed", &windSpeed, 0.05f, 0.f, 20.f);
+    if (windChanged) grass->set_wind(windDir, windStrength, windSpeed);
+
+    float cutout = grass->cutout();
+    if (ImGuiPropertyGrid::DragFloat("Cutout", &cutout, 0.01f, 0.f, 1.f)) grass->set_cutout(cutout);
+
+    ImGuiPropertyGrid::End();
+
+    ImGui::Text("Clumps: %d / %d", (int)grass->clumps().size(), grass->max_clumps());
+    ImGui::SameLine();
+    if (ImGui::Button("Clear")) { grass->clear(); grass->build(); }
+
+    ImGui::Separator();
+
+    bool painting = m_editor->grass_paint_active();
+    if (ImGui::Checkbox("Paint Mode", &painting)) m_editor->set_grass_paint_active(painting);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Hold Left Mouse in the Viewport to scatter clumps under the brush");
+
+    if (painting)
+    {
+        ImGui::DragFloat("Brush Radius", &m_editor->grass_brush_radius(), 0.1f, 0.1f, 200.f);
+        ImGui::DragFloat("Density (per tick)", &m_editor->grass_brush_density(), 0.2f, 1.f, 200.f);
+        ImGui::DragFloat("Min Size", &m_editor->grass_brush_min_size(), 0.02f, 0.05f, 20.f);
+        ImGui::DragFloat("Max Size", &m_editor->grass_brush_max_size(), 0.02f, 0.05f, 20.f);
+        if (m_editor->grass_brush_max_size() < m_editor->grass_brush_min_size())
+            m_editor->grass_brush_max_size() = m_editor->grass_brush_min_size();
+    }
+}
+
+// Points are stored LOCAL to the node (see WayPointNode.hpp) — displayed/
+// edited here in the same local space, so "Add Point" has to convert the
+// 3D cursor's world position down via the node's inverse world matrix.
+void InspectorPanel::DrawWayPoint(WayPointNode* wp)
+{
+    if (!ImGuiPropertyGrid::Section("Way Point")) return;
+
+    bool closed = wp->closed;
+    if (ImGui::Checkbox("Closed Loop", &closed)) wp->closed = closed;
+
+    const std::vector<Vec3>& points = wp->points();
+    ImGui::Text("Points: %d", (int)points.size());
+
+    int removeIndex = -1;
+    ImGui::BeginChild("##waypoints", ImVec2(0, 150), true);
+    for (int i = 0; i < (int)points.size(); ++i)
+    {
+        ImGui::PushID(i);
+        bool isSelected = m_editor->selected_waypoint() == i;
+        if (ImGui::Selectable("##pick", isSelected, 0, ImVec2(14, 0))) m_editor->set_selected_waypoint(i);
+        ImGui::SameLine();
+        Vec3 p = points[i];
+        ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - 60.f);
+        if (ImGui::DragFloat3("##pos", &p.x, 0.05f))
+        {
+            wp->move_point(i, p);
+            m_editor->set_selected_waypoint(i);
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("X", ImVec2(24, 0))) removeIndex = i;
+        ImGui::PopID();
+    }
+    ImGui::EndChild();
+
+    if (removeIndex >= 0)
+    {
+        wp->remove_point(removeIndex);
+        if (m_editor->selected_waypoint() == removeIndex) m_editor->set_selected_waypoint(-1);
+    }
+
+    if (ImGui::Button("Add Point (at 3D Cursor)", ImVec2(-FLT_MIN, 0)))
+    {
+        Mat4 inv = Mat4::Inverse(wp->get_world_matrix());
+        Vec4 localPos = inv * Vec4(m_editor->cursor_pos(), 1.f);
+        wp->add_point(Vec3(localPos.x, localPos.y, localPos.z));
+        m_editor->set_selected_waypoint((int)wp->points().size() - 1);
+    }
+}
+
+// MD2/MD3 carry no clip metadata of their own (Quake's convention is an
+// external .cfg this engine doesn't parse — see MorphClip's own doc
+// comment) — clips are entirely hand-authored here, frame ranges read off
+// frame_count() by eye/trial. No scrub bar yet: MorphAnimator has no
+// seek/set_time, only play() (crossfade into a clip) — Phase 1 scope is
+// "get a character on screen and playable," not a full timeline (see
+// CLAUDE.md's animation panel phasing).
+void InspectorPanel::DrawMorphAnimation(MorphMeshInstance* morph)
+{
+    if (!ImGuiPropertyGrid::Section("Morph Animation")) return;
+
+    ImGui::Text("Frames: %d   Current: %s", morph->frame_count(),
+               morph->current_clip().empty() ? "(none)" : morph->current_clip().c_str());
+
+    std::string removeClip;
+    ImGui::BeginChild("##morphclips", ImVec2(0, 120), true);
+    for (const auto& kv : morph->clips())
+    {
+        const MorphClip& c = kv.second;
+        ImGui::PushID(c.name.c_str());
+        bool isCurrent = morph->current_clip() == c.name;
+        if (ImGui::SmallButton(isCurrent ? "||" : ">")) morph->play(c.name);
+        ImGui::SameLine();
+        ImGui::Text("%s  [%d-%d @ %.0ffps%s]", c.name.c_str(), c.first, c.last, c.fps, c.loop ? ", loop" : "");
+        ImGui::SameLine();
+        if (ImGui::SmallButton("X")) removeClip = c.name;
+        ImGui::PopID();
+    }
+    ImGui::EndChild();
+    if (!removeClip.empty()) morph->remove_clip(removeClip);
+
+    ImGui::Separator();
+    static char nameBuf[64] = "clip";
+    static int first = 0, last = 0;
+    static float fps = 10.f;
+    static bool loop = true;
+    ImGui::SetNextItemWidth(110);
+    ImGui::InputText("##clipname", nameBuf, sizeof(nameBuf));
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(70);
+    ImGui::DragInt("First##clipfirst", &first, 1.f, 0, morph->frame_count() > 0 ? morph->frame_count() - 1 : 0);
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(70);
+    ImGui::DragInt("Last##cliplast", &last, 1.f, 0, morph->frame_count() > 0 ? morph->frame_count() - 1 : 0);
+    ImGui::SetNextItemWidth(90);
+    ImGui::DragFloat("FPS##clipfps", &fps, 0.5f, 0.1f, 120.f);
+    ImGui::SameLine();
+    ImGui::Checkbox("Loop##cliploop", &loop);
+    if (ImGui::Button("Add Clip", ImVec2(-FLT_MIN, 0)) && nameBuf[0] != '\0')
+        morph->add_clip(nameBuf, first, last, fps, loop);
+}
+
+void InspectorPanel::DrawMirror(MirrorNode* mirror)
+{
+    if (!ImGuiPropertyGrid::Section("Mirror")) return;
+
+    ImGuiPropertyGrid::Begin("mirror_grid");
+
+    float size = mirror->get_size();
+    if (ImGuiPropertyGrid::DragFloat("Size (half-extent)", &size, 0.5f, 1.f, 10000.f)) mirror->set_size(size);
+
+    Vec3 tint = mirror->tint;
+    ImGuiPropertyGrid::Label("Tint");
+    if (ImGui::ColorEdit3("##mirrortint", &tint.x,
+                          ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_PickerHueWheel))
+        mirror->tint = tint;
+    ImGuiPropertyGrid::DragFloat("Reflectivity", &mirror->reflectivity, 0.01f, 0.f, 1.f);
+
+    ImGuiPropertyGrid::End();
+}
+
+void InspectorPanel::DrawLensFlare(LensFlareNode* flare)
+{
+    if (!ImGuiPropertyGrid::Section("Lens Flare")) return;
+
+    ImGuiPropertyGrid::Begin("lensflare_grid");
+
+    bool enabled = flare->is_enabled();
+    if (ImGuiPropertyGrid::Checkbox("Enabled", &enabled)) flare->set_enabled(enabled);
+
+    Vec3 sunColor = flare->get_sun_color();
+    ImGuiPropertyGrid::Label("Sun Color");
+    if (ImGui::ColorEdit3("##sunfcolor", &sunColor.x,
+                          ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_PickerHueWheel))
+        flare->set_sun_color(sunColor);
+
+    ImGuiPropertyGrid::End();
+
+    // per-flare-element editing (position/size/color along the sun->center
+    // axis) isn't exposed yet — init_default_flares()'s built-in set is
+    // what every flare gets for v1, matching the "simple" scope this was
+    // asked for; a real per-element list editor is a separate follow-up
+}
+
+// Only truly authored parameters are exposed — fields a Behavior mutates
+// every frame while running (yaw/pitch state, m_t, m_grounded, m_vSpeed,
+// ...) are deliberately left out: editing them here would look like it
+// does something persistent when the next _update() call just overwrites
+// it. Each behavior's own header comment/field list was checked directly
+// to draw this line, not guessed.
+void InspectorPanel::DrawOneBehavior(Behavior* behavior)
+{
+    ImGui::PushID(behavior);
+    // Section() is a plain CollapsingHeader (see ImGuiPropertyGrid.h) — safe
+    // to call once per behavior even when DrawBehaviors() lists several
+    // under its own "Behaviors" header; without a per-item label here,
+    // multiple attached behaviors read as one ambiguous merged field list.
+    if (!ImGuiPropertyGrid::Section(behavior->get_name().c_str())) { ImGui::PopID(); return; }
+    ImGuiPropertyGrid::Begin("behavior_grid");
+    bool enabled = behavior->enabled;
+    if (ImGuiPropertyGrid::Checkbox("Enabled", &enabled)) behavior->enabled = enabled;
+
+    if (FreeFlyBehavior* b = behavior->as<FreeFlyBehavior>())
+    {
+        float v;
+        v = b->get_move_speed();
+        if (ImGuiPropertyGrid::DragFloat("Move Speed", &v, 0.1f, 0.f, 1000.f)) b->set_move_speed(v);
+        v = b->get_sprint_multiplier();
+        if (ImGuiPropertyGrid::DragFloat("Sprint Mult.", &v, 0.05f, 0.f, 50.f)) b->set_sprint_multiplier(v);
+        v = b->get_mouse_sensitivity();
+        if (ImGuiPropertyGrid::DragFloat("Mouse Sens.", &v, 0.01f, 0.001f, 5.f)) b->set_mouse_sensitivity(v);
+    }
+    else if (OrbitBehavior* b = behavior->as<OrbitBehavior>())
+    {
+        Vec3 pivot = b->get_pivot();
+        ImGuiPropertyGrid::Label("Pivot");
+        if (ImGui::DragFloat3("##pivot", &pivot.x, 0.1f)) b->set_pivot(pivot);
+        float v = b->get_distance();
+        if (ImGuiPropertyGrid::DragFloat("Distance", &v, 0.1f, 0.01f, 10000.f)) b->set_distance(v);
+        v = b->get_sensitivity();
+        if (ImGuiPropertyGrid::DragFloat("Sensitivity", &v, 0.01f, 0.001f, 5.f)) b->set_sensitivity(v);
+        v = b->get_zoom_speed();
+        if (ImGuiPropertyGrid::DragFloat("Zoom Speed", &v, 0.05f, 0.01f, 50.f)) b->set_zoom_speed(v);
+        float mn = b->get_min_distance(), mx = b->get_max_distance();
+        bool changed = ImGuiPropertyGrid::DragFloat("Min Dist", &mn, 0.1f, 0.01f, mx);
+        changed |= ImGuiPropertyGrid::DragFloat("Max Dist", &mx, 0.1f, mn, 100000.f);
+        if (changed) b->set_distance_limits(mn, mx);
+    }
+    else if (FollowBehavior* b = behavior->as<FollowBehavior>())
+    {
+        Vec3 offset = b->get_offset();
+        ImGuiPropertyGrid::Label("Offset");
+        if (ImGui::DragFloat3("##offset", &offset.x, 0.1f)) b->set_offset(offset);
+        float v = b->get_smooth();
+        if (ImGuiPropertyGrid::DragFloat("Smoothing", &v, 0.1f, 0.f, 100.f)) b->set_smooth(v);
+        bool lookAt = b->get_look_at();
+        if (ImGuiPropertyGrid::Checkbox("Look At Target", &lookAt)) b->set_look_at(lookAt);
+    }
+    else if (OscillateBehavior* b = behavior->as<OscillateBehavior>())
+    {
+        Vec3 axis = b->get_axis();
+        ImGuiPropertyGrid::Label("Axis");
+        if (ImGui::DragFloat3("##axis", &axis.x, 0.01f)) b->set_axis(axis);
+        float v = b->get_amplitude();
+        if (ImGuiPropertyGrid::DragFloat("Amplitude", &v, 0.05f, 0.f, 1000.f)) b->set_amplitude(v);
+        v = b->get_frequency();
+        if (ImGuiPropertyGrid::DragFloat("Frequency", &v, 0.01f, 0.f, 100.f)) b->set_frequency(v);
+    }
+    else if (RotatorBehavior* b = behavior->as<RotatorBehavior>())
+    {
+        Vec3 axis = b->get_axis();
+        ImGuiPropertyGrid::Label("Axis");
+        if (ImGui::DragFloat3("##axis", &axis.x, 0.01f)) b->set_axis(axis);
+        float v = b->get_speed();
+        if (ImGuiPropertyGrid::DragFloat("Speed (deg/s)", &v, 0.5f, -3600.f, 3600.f)) b->set_speed(v);
+    }
+    else if (MayaBehavior* b = behavior->as<MayaBehavior>())
+    {
+        Vec3 target = b->get_target_point();
+        ImGuiPropertyGrid::Label("Target");
+        if (ImGui::DragFloat3("##target", &target.x, 0.1f)) b->set_target_point(target);
+        float v = b->get_distance();
+        if (ImGuiPropertyGrid::DragFloat("Distance", &v, 0.1f, 0.01f, 100000.f)) b->set_distance(v);
+        float mn = b->get_min_distance(), mx = b->get_max_distance();
+        bool changed = ImGuiPropertyGrid::DragFloat("Min Dist", &mn, 0.1f, 0.01f, mx);
+        changed |= ImGuiPropertyGrid::DragFloat("Max Dist", &mx, 0.1f, mn, 100000.f);
+        if (changed) b->set_distance_limits(mn, mx);
+        v = b->get_orbit_speed();
+        if (ImGuiPropertyGrid::DragFloat("Orbit Speed", &v, 0.01f, 0.f, 50.f)) b->set_orbit_speed(v);
+        v = b->get_pan_speed();
+        if (ImGuiPropertyGrid::DragFloat("Pan Speed", &v, 0.01f, 0.f, 50.f)) b->set_pan_speed(v);
+        v = b->get_zoom_speed();
+        if (ImGuiPropertyGrid::DragFloat("Zoom Speed", &v, 0.05f, 0.01f, 50.f)) b->set_zoom_speed(v);
+    }
+    else if (CharacterBehavior* b = behavior->as<CharacterBehavior>())
+    {
+        Vec3 radius = b->get_radius();
+        ImGuiPropertyGrid::Label("Radius (x/y/z)");
+        if (ImGui::DragFloat3("##radius", &radius.x, 0.01f, 0.01f, 100.f)) b->set_radius(radius);
+        float v = b->get_eye_offset();
+        if (ImGuiPropertyGrid::DragFloat("Eye Offset", &v, 0.05f, 0.f, 10.f)) b->set_eye_offset(v);
+        v = b->get_ground_y();
+        if (ImGuiPropertyGrid::DragFloat("Ground Y", &v, 0.1f, -10000.f, 10000.f)) b->set_ground_y(v);
+        v = b->get_third_person();
+        if (ImGuiPropertyGrid::DragFloat("Camera Boom", &v, 0.1f, 0.f, 100.f)) b->set_third_person(v);
+        v = b->get_turn_speed();
+        if (ImGuiPropertyGrid::DragFloat("Turn Speed", &v, 1.f, 0.f, 3600.f)) b->set_turn_speed(v);
+        v = b->get_mouse_sensitivity();
+        if (ImGuiPropertyGrid::DragFloat("Mouse Sens.", &v, 0.01f, 0.001f, 5.f)) b->set_mouse_sensitivity(v);
+        float fwd = b->get_forward_speed(), back = b->get_backward_speed();
+        bool changed = ImGuiPropertyGrid::DragFloat("Forward Speed", &fwd, 0.1f, 0.f, 1000.f);
+        changed |= ImGuiPropertyGrid::DragFloat("Backward Speed", &back, 0.1f, 0.f, 1000.f);
+        if (changed) b->set_speeds(fwd, back);
+        v = b->get_sprint_multiplier();
+        if (ImGuiPropertyGrid::DragFloat("Sprint Mult.", &v, 0.05f, 0.f, 50.f)) b->set_sprint_multiplier(v);
+        v = b->get_gravity();
+        if (ImGuiPropertyGrid::DragFloat("Gravity", &v, 0.5f, 0.f, 1000.f)) b->set_gravity(v);
+        v = b->get_jump_speed();
+        if (ImGuiPropertyGrid::DragFloat("Jump Speed", &v, 0.1f, 0.f, 1000.f)) b->set_jump_speed(v);
+        v = b->get_ground_snap();
+        if (ImGuiPropertyGrid::DragFloat("Ground Snap", &v, 0.05f, 0.f, 100.f)) b->set_ground_snap(v);
+        bool mouseLook = b->get_mouse_look();
+        if (ImGuiPropertyGrid::Checkbox("Mouse Look", &mouseLook)) b->set_mouse_look(mouseLook);
+    }
+    ImGuiPropertyGrid::End();
+    ImGui::PopID();
+}
+
+// Attaching is add_child(new XBehavior()) directly (Behavior.hpp's own doc
+// comment: "add_child(new FreeFlyBehavior())") — plain mutation, no
+// CommandStack entry, same "selection/lightweight edits aren't undoable"
+// tier as everything else in this file. Removing one isn't offered here —
+// it already shows up as a normal child node in the Hierarchy panel, whose
+// existing (undoable) Delete already covers it; no reason for a second,
+// non-undoable delete path here too.
+void InspectorPanel::DrawBehaviors(Node3D* node)
+{
+    if (!ImGuiPropertyGrid::Section("Behaviors")) return;
+
+    for (Node* child : node->get_children())
+        if (Behavior* b = child->as<Behavior>())
+            DrawOneBehavior(b);
+
+    static const char* kLabels[] = {"Free Fly", "Orbit", "Follow", "Oscillate", "Rotator", "Maya", "Character"};
+    static int addIndex = 0;
+    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * 0.6f);
+    ImGui::Combo("##addbehavior", &addIndex, kLabels, 7);
+    ImGui::SameLine();
+    if (ImGui::Button("Add Behavior"))
+    {
+        switch (addIndex)
+        {
+            case 0: node->add_child(new FreeFlyBehavior()); break;
+            case 1: node->add_child(new OrbitBehavior()); break;
+            case 2: node->add_child(new FollowBehavior()); break;
+            case 3: node->add_child(new OscillateBehavior()); break;
+            case 4: node->add_child(new RotatorBehavior()); break;
+            case 5: node->add_child(new MayaBehavior()); break;
+            case 6: node->add_child(new CharacterBehavior()); break;
+        }
+    }
+}
+
 void InspectorPanel::OnImGui()
 {
     if (!ImGui::Begin(m_name.c_str(), &m_active))
@@ -426,11 +1119,60 @@ void InspectorPanel::OnImGui()
     if (LightNode* light = selNode->as<LightNode>())
         DrawLight(light);
 
+    if (LensFlareNode* flare = selNode->as<LensFlareNode>())
+        DrawLensFlare(flare);
+
+    if (BillboardNode* bb = selNode->as<BillboardNode>())
+        DrawBillboard(bb);
+
+    if (WaterNode* water = selNode->as<WaterNode>()) // matches OceanNode too (is-a WaterNode)
+        DrawWater(water);
+
+    if (MirrorNode* mirror = selNode->as<MirrorNode>())
+        DrawMirror(mirror);
+
+    if (GrassSystemNode* grass = selNode->as<GrassSystemNode>())
+    {
+        DrawGrassSystem(grass);
+        // a blade-type change deletes `grass` and selects a replacement
+        // node in place (see DrawGrassSystem) — selNode is dangling past
+        // that point, so bail out before any of the as<>() checks below
+        // touch it again
+        if (m_editor->selected() != selNode)
+        {
+            ImGui::End();
+            return;
+        }
+    }
+
+    if (WayPointNode* wp = selNode->as<WayPointNode>())
+        DrawWayPoint(wp);
+
     if (MeshInstance* mesh = selNode->as<MeshInstance>())
     {
+        DrawMesh(mesh);
         DrawMaterial(mesh);
         DrawMeshFlags(mesh);
+        // see the dynamic_cast comment on SceneSerializer::SaveNode's
+        // identical check — MorphMeshInstance has no own NodeType on
+        // purpose, so as<T>() can't distinguish it from a plain MeshInstance
+        if (MorphMeshInstance* morph = dynamic_cast<MorphMeshInstance*>(mesh)) DrawMorphAnimation(morph);
     }
+
+    // Behavior nodes are themselves plain Node (not Node3D — see
+    // Behavior.hpp, they write another node's transform, they don't have
+    // their own), so DrawBehaviors() below (which lists a Node3D's
+    // attached Behavior children) never reaches a Behavior selected
+    // DIRECTLY in the Hierarchy — it's a normal row there like any other
+    // child node, and clicking it is a completely natural thing to do.
+    // Without this, selecting one showed nothing but name/tag/visible/
+    // active in the Inspector; every actual field was reachable only via
+    // its parent's Behaviors section.
+    if (Behavior* behaviorDirect = selNode->as<Behavior>())
+        DrawOneBehavior(behaviorDirect);
+
+    if (Node3D* behaviorHost = selNode->as<Node3D>())
+        DrawBehaviors(behaviorHost);
 
     ImGui::End();
 }

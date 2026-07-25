@@ -70,7 +70,15 @@ Mesh* assets::AssetManager::load_md3_mesh(const char* name, const char* path, Mo
     if (!name || !path) return nullptr;
 
     Mesh* existing = getMesh(name);
-    if (existing) return existing;
+    if (existing)
+    {
+        // see load_md2_mesh's identical comment — a second call for an
+        // already-loaded name used to lose outAnim/outTags entirely
+        if (const MorphKeyframes* cachedAnim = getMorphKeyframes(name)) outAnim = *cachedAnim;
+        if (outTags)
+            if (const MorphTags* cachedTags = getMorphTags(name)) *outTags = *cachedTags;
+        return existing;
+    }
 
     scene::ByteArray b;
     if (!fs::getFilesystem().readFile(path, b))
@@ -319,5 +327,6 @@ Mesh* assets::AssetManager::load_md3_mesh(const char* name, const char* path, Mo
     printf("[MD3] '%s': verts=%u tris=%u frames=%d surfaces=%u tags=%d\n", path,
            (unsigned)totalVerts, (unsigned)(totalIdx / 3), numFrames, (unsigned)surfs.size(),
            numTags);
+    cacheMorphData(name, outAnim, outTags); // see AssetManager::getMorphKeyframes()/getMorphTags()
     return mesh;
 }

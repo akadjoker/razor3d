@@ -18,8 +18,19 @@ public:
 
 private:
     void DrawTransform(class Node3D* node);
+    void DrawPrimitiveCreator(class MeshInstance* mesh);
+    void DrawMesh(class MeshInstance* mesh);
     void DrawMaterial(class MeshInstance* mesh);
     void DrawMeshFlags(class MeshInstance* mesh);
     void DrawCamera(class Camera3D* camera);
     void DrawLight(class LightNode* light);
+    void DrawLensFlare(class LensFlareNode* flare);
+    void DrawBillboard(class BillboardNode* bb);
+    void DrawWater(class WaterNode* water); // also handles OceanNode (is-a WaterNode)
+    void DrawMirror(class MirrorNode* mirror);
+    void DrawGrassSystem(class GrassSystemNode* grass);
+    void DrawWayPoint(class WayPointNode* wp);
+    void DrawMorphAnimation(class MorphMeshInstance* morph);
+    void DrawBehaviors(class Node3D* node); // lists attached Behavior children + "Add Behavior"
+    void DrawOneBehavior(class Behavior* behavior); // dispatches to the concrete type's own fields
 };

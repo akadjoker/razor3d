@@ -11,6 +11,7 @@
 #include "scene/MeshLoader.hpp"
 #include "scene/MeshPrimitives.hpp"
 #include "scene/SkinnedMesh.hpp"
+#include "scene/MorphAnimation.hpp"
 #include <unordered_map>
 #include <string>
 
@@ -23,8 +24,31 @@ struct AssetManager::Impl
     std::unordered_map<std::string, gl::Shader*> shaders;
     std::unordered_map<std::string, Mesh*> meshes;
     std::unordered_map<std::string, SkinnedMesh*> skinned;
+    std::unordered_map<std::string, MorphKeyframes> morphAnims; // see getMorphKeyframes()
+    std::unordered_map<std::string, MorphTags> morphTagsMap;    // see getMorphTags()
     gl::Texture* fallback = nullptr; // checkerboard, owned via `textures`
 };
+
+const MorphKeyframes* AssetManager::getMorphKeyframes(const char* name) const
+{
+    if (!name) return nullptr;
+    auto it = m_impl->morphAnims.find(name);
+    return it != m_impl->morphAnims.end() ? &it->second : nullptr;
+}
+
+const MorphTags* AssetManager::getMorphTags(const char* name) const
+{
+    if (!name) return nullptr;
+    auto it = m_impl->morphTagsMap.find(name);
+    return it != m_impl->morphTagsMap.end() ? &it->second : nullptr;
+}
+
+void AssetManager::cacheMorphData(const char* name, const MorphKeyframes& anim, const MorphTags* tags)
+{
+    if (!name) return;
+    m_impl->morphAnims[name] = anim;
+    if (tags) m_impl->morphTagsMap[name] = *tags;
+}
 
 AssetManager::AssetManager() : m_impl(new Impl) {}
 
@@ -360,6 +384,14 @@ gl::Texture* AssetManager::getTexture(const char* name)
     if (!name) return nullptr;
     auto it = m_impl->textures.find(name);
     return (it != m_impl->textures.end()) ? it->second : nullptr;
+}
+
+std::string AssetManager::nameForTexture(const gl::Texture* tex) const
+{
+    if (!tex) return std::string();
+    for (const auto& kv : m_impl->textures)
+        if (kv.second == tex) return kv.first;
+    return std::string();
 }
 
 void AssetManager::unloadTexture(const char* name)

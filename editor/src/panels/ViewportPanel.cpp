@@ -3,11 +3,19 @@
 #include "../Command.hpp"
 #include <coregl/gl_renderer.hpp>
 #include <imgui.h>
+#include <imgui_internal.h> // window->Hidden — skip the render when this panel is a docked-but-inactive tab
 #include <ImGuizmo.h>
 #include <IconsMaterialDesignIcons.h>
 #include <scene/Node3D.hpp>
 #include <scene/MeshInstance.hpp>
+#include <scene/LensFlareNode.hpp>
+#include <scene/BillboardNode.hpp>
+#include <scene/WaterNode.hpp>
+#include <scene/OceanNode.hpp>
+#include <scene/MirrorNode.hpp>
+#include <scene/WayPointNode.hpp>
 #include <cmath>
+#include <algorithm>
 #include <cfloat>
 
 namespace
@@ -28,7 +36,39 @@ void ScreenToRay(const Mat4& view, const Mat4& proj, float px, float py, int w, 
     outDir = (Vec3(farP.x, farP.y, farP.z) - outOrigin).normalized();
 }
 
-void PickNodeRec(Node* node, const Vec3& origin, const Vec3& dir, float& bestT, Node*& bestNode)
+float RaySphereT(const Vec3& origin, const Vec3& dir, const Vec3& center, float radius)
+{
+    Vec3 oc = origin - center;
+    float b = Vec3::Dot(oc, dir);
+    float c = Vec3::Dot(oc, oc) - radius * radius;
+    float disc = b * b - c;
+    if (disc < 0.f) return -1.f;
+    float t = -b - sqrtf(disc);
+    return t >= 0.f ? t : -1.f;
+}
+
+// Finite quad centered at `center`, spanned by (not necessarily world-
+// aligned) unit axes axisA/axisB out to halfA/halfB — used for WaterNode/
+// OceanNode/MirrorNode, whose extent is a size, not a mesh AABB.
+float RayQuadT(const Vec3& origin, const Vec3& dir, const Vec3& center, const Vec3& axisA, const Vec3& axisB,
+               float halfA, float halfB)
+{
+    Vec3 normal = Vec3::Cross(axisA, axisB).normalized();
+    float denom = Vec3::Dot(normal, dir);
+    if (fabsf(denom) < 1e-6f) return -1.f;
+    float t = Vec3::Dot(center - origin, normal) / denom;
+    if (t < 0.f) return -1.f;
+    Vec3 rel = (origin + dir * t) - center;
+    if (fabsf(Vec3::Dot(rel, axisA)) > halfA || fabsf(Vec3::Dot(rel, axisB)) > halfB) return -1.f;
+    return t;
+}
+
+// bestWaypointIndex (optional, nullptr if the caller doesn't care) is
+// written whenever a WayPointNode point wins bestT — lets a single click
+// both select the node AND pick the specific point under the cursor in
+// one pass, instead of needing a second click once the node is selected.
+void PickNodeRec(Node* node, const Vec3& origin, const Vec3& dir, float& bestT, Node*& bestNode,
+                 int* bestWaypointIndex = nullptr)
 {
     if (MeshInstance* mi = node->as<MeshInstance>())
     {
@@ -43,8 +83,102 @@ void PickNodeRec(Node* node, const Vec3& origin, const Vec3& dir, float& bestT, 
             }
         }
     }
+    // Nodes with no mesh of their own still need to be click-selectable —
+    // each gets a pick volume roughly matching its visual footprint
+    // (a small sphere for point-like nodes, a proper oriented quad for
+    // planar ones) instead of being Hierarchy-only forever.
+    else if (LensFlareNode* lf = node->as<LensFlareNode>())
+    {
+        if (lf->visible)
+        {
+            float t = RaySphereT(origin, dir, lf->get_global_position(), 0.5f);
+            if (t >= 0.f && t < bestT)
+            {
+                bestT = t;
+                bestNode = node;
+            }
+        }
+    }
+    else if (BillboardNode* bb = node->as<BillboardNode>())
+    {
+        if (bb->visible)
+        {
+            Vec2 size = bb->get_size();
+            float radius = std::max(0.15f, std::max(size.x, size.y) * 0.5f);
+            float t = RaySphereT(origin, dir, bb->get_global_position(), radius);
+            if (t >= 0.f && t < bestT)
+            {
+                bestT = t;
+                bestNode = node;
+            }
+        }
+    }
+    else if (WaterNode* w = node->as<WaterNode>()) // matches OceanNode too (is-a WaterNode)
+    {
+        if (w->visible)
+        {
+            float half = w->get_size();
+            float t = RayQuadT(origin, dir, w->get_global_position(), Vec3(1.f, 0.f, 0.f), Vec3(0.f, 0.f, 1.f),
+                               half, half);
+            if (t >= 0.f && t < bestT)
+            {
+                bestT = t;
+                bestNode = node;
+            }
+        }
+    }
+    else if (MirrorNode* m = node->as<MirrorNode>())
+    {
+        if (m->visible)
+        {
+            Mat4 rot(m->get_global_rotation());
+            Vec3 axisA = (rot * Vec3(1.f, 0.f, 0.f)).normalized();
+            Vec3 axisB = (rot * Vec3(0.f, 0.f, 1.f)).normalized();
+            float half = m->get_size();
+            float t = RayQuadT(origin, dir, m->plane_point(), axisA, axisB, half, half);
+            if (t >= 0.f && t < bestT)
+            {
+                bestT = t;
+                bestNode = node;
+            }
+        }
+    }
+    else if (GrassSystemNode* g = node->as<GrassSystemNode>())
+    {
+        // its own transform is a pure locator (see the GrassSystemNode
+        // gotcha in CLAUDE.md) — the pick sphere sits there too, matching
+        // what the translate gizmo actually moves
+        if (g->visible)
+        {
+            float t = RaySphereT(origin, dir, g->get_global_position(), 0.4f);
+            if (t >= 0.f && t < bestT)
+            {
+                bestT = t;
+                bestNode = node;
+            }
+        }
+    }
+    else if (WayPointNode* wp = node->as<WayPointNode>())
+    {
+        if (wp->visible)
+        {
+            const std::vector<Vec3>& points = wp->points();
+            Mat4 worldM = wp->get_world_matrix();
+            for (size_t i = 0; i < points.size(); ++i)
+            {
+                Vec4 wp4 = worldM * Vec4(points[i], 1.f);
+                float t = RaySphereT(origin, dir, Vec3(wp4.x, wp4.y, wp4.z), 0.25f);
+                if (t >= 0.f && t < bestT)
+                {
+                    bestT = t;
+                    bestNode = node;
+                    if (bestWaypointIndex) *bestWaypointIndex = (int)i;
+                }
+            }
+        }
+    }
     for (Node* child : node->get_children())
-        PickNodeRec(child, origin, dir, bestT, bestNode);
+        PickNodeRec(child, origin, dir, bestT, bestNode, bestWaypointIndex);
 }
 } // namespace
 
@@ -67,6 +201,53 @@ struct TransformCommand : EditorCommand
     void Do() override { Apply(afterPos, afterEuler, afterScale); }
     void Undo() override { Apply(beforePos, beforeEuler, beforeScale); }
 };
+
+// Undoable WayPointNode point move — one command per whole gizmo drag,
+// same shape as TransformCommand above (positions are LOCAL, matching
+// WayPointNode::move_point()'s own convention).
+struct MoveWaypointCommand : EditorCommand
+{
+    WayPointNode* node;
+    int index;
+    Vec3 beforeLocal, afterLocal;
+
+    void Do() override { node->move_point(index, afterLocal); }
+    void Undo() override { node->move_point(index, beforeLocal); }
+};
+
+// Undoable grass paint stroke — one command per whole press-to-release
+// drag (not per brush tick), same shape as TransformCommand above.
+struct PaintGrassCommand : EditorCommand
+{
+    GrassSystemNode* node;
+    std::vector<GrassSystemNode::Clump> before, after;
+
+    void Do() override
+    {
+        node->set_clumps(after);
+        node->build();
+    }
+    void Undo() override
+    {
+        node->set_clumps(before);
+        node->build();
+    }
+};
+
+// Same ray-vs-scene hit test Shift+Click uses to move the 3D cursor (mesh
+// AABB, or the y=0 ground plane if nothing's there) — factored out so the
+// grass brush can share it instead of re-deriving its own ground-pick math.
+Vec3 RaycastWorldHit(Scene& scene, const Vec3& rayOrigin, const Vec3& rayDir)
+{
+    float bestT = FLT_MAX;
+    Node* bestNode = nullptr;
+    PickNodeRec(&scene.root(), rayOrigin, rayDir, bestT, bestNode);
+
+    if (bestNode) return rayOrigin + rayDir * bestT;
+    if (fabsf(rayDir.y) > 1e-6f && -rayOrigin.y / rayDir.y > 0.f)
+        return rayOrigin + rayDir * (-rayOrigin.y / rayDir.y);
+    return rayOrigin + rayDir * 10.f; // looking away from the ground plane — just drop it out ahead
+}
 
 ViewportPanel::ViewportPanel(Editor* editor) : EditorPanel("Viewport", editor)
 {
@@ -207,9 +388,153 @@ void ViewportPanel::UpdateFlyCamera(float dt)
     }
 }
 
+bool ViewportPanel::DrawNavCube(const Vec3& fwd, const Vec3& up, ImVec2 boxMin, float boxSize)
+{
+    // Unity-style axis gizmo: a line from the center out to a filled disc
+    // per positive axis, a smaller hollow disc (no line) per negative axis
+    // — not a solid shaded cube (tried that first; wrong look entirely).
+    struct Axis
+    {
+        Vec3 dir;
+        gl::u8 r, g, b;
+        bool positive;
+    };
+    static const Axis kAxes[6] = {
+        {Vec3(1.f, 0.f, 0.f), 210, 70, 70, true},    // +X red
+        {Vec3(-1.f, 0.f, 0.f), 210, 70, 70, false},  // -X red (hollow)
+        {Vec3(0.f, 1.f, 0.f), 70, 190, 70, true},    // +Y green
+        {Vec3(0.f, -1.f, 0.f), 70, 190, 70, false},  // -Y green (hollow)
+        {Vec3(0.f, 0.f, 1.f), 70, 100, 220, true},   // +Z blue
+        {Vec3(0.f, 0.f, -1.f), 70, 100, 220, false}, // -Z blue (hollow)
+    };
+
+    ImVec2 center(boxMin.x + boxSize * 0.5f, boxMin.y + boxSize * 0.5f);
+    float armLen = boxSize * 0.36f;
+    float bigR = boxSize * 0.14f, smallR = boxSize * 0.09f;
+
+    // rotation-only view matrix (eye at origin -> zero translation) — the
+    // SAME matrix drives both where each handle is drawn and, below,
+    // whether a click lands on it, so the two can never drift out of sync
+    Mat4 rot = Mat4::LookAt(Vec3(0.f, 0.f, 0.f), fwd, up);
+
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    ImGuiIO& io = ImGui::GetIO();
+    bool mouseOver = io.MousePos.x >= boxMin.x && io.MousePos.x <= boxMin.x + boxSize &&
+                     io.MousePos.y >= boxMin.y && io.MousePos.y <= boxMin.y + boxSize;
+
+    if (mouseOver && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) m_navGizmoActive = true;
+
+    // a real drag free-orbits (same feel/formula as the viewport's own
+    // Alt+drag orbit) instead of snapping — checked every frame the button
+    // stays down, not just once, so the camera keeps following the mouse
+    bool dragging = m_navGizmoActive && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 3.f);
+    if (dragging)
+    {
+        Vec3 pivot = m_camPos + fwd * m_orbitDistance;
+        m_camYaw -= io.MouseDelta.x * 0.005f;
+        m_camPitch -= io.MouseDelta.y * 0.005f;
+        if (m_camPitch > 1.5f) m_camPitch = 1.5f;
+        if (m_camPitch < -1.5f) m_camPitch = -1.5f;
+        Vec3 draggedFwd(sinf(m_camYaw) * cosf(m_camPitch), sinf(m_camPitch), -cosf(m_camYaw) * cosf(m_camPitch));
+        m_camPos = pivot - draggedFwd * m_orbitDistance;
+    }
+
+    // only a plain click-and-release with no drag in between snaps to an
+    // axis — checked at RELEASE (not press) so a press that turns into a
+    // drag never also fires a snap
+    bool clicked = m_navGizmoActive && ImGui::IsMouseReleased(ImGuiMouseButton_Left) &&
+                   !ImGui::IsMouseDragging(ImGuiMouseButton_Left, 3.f);
+    if (ImGui::IsMouseReleased(ImGuiMouseButton_Left)) m_navGizmoActive = false;
+
+    // project once, sort back-to-front by view-space depth so the nearer
+    // handles draw (and get picked) over farther ones where they'd overlap
+    struct Projected
+    {
+        ImVec2 pos;
+        float depth;
+        int axisIndex;
+    };
+    Projected proj[6];
+    for (int i = 0; i < 6; ++i)
+    {
+        Vec4 v = rot * Vec4(kAxes[i].dir, 1.f);
+        proj[i].pos = ImVec2(center.x + v.x * armLen, center.y - v.y * armLen);
+        proj[i].depth = v.z;
+        proj[i].axisIndex = i;
+    }
+    std::sort(proj, proj + 6, [](const Projected& a, const Projected& b) { return a.depth < b.depth; });
+
+    int clickedAxis = -1;
+    for (int i = 0; i < 6; ++i)
+    {
+        const Axis& ax = kAxes[proj[i].axisIndex];
+        float r = ax.positive ? bigR : smallR;
+        ImU32 col = IM_COL32(ax.r, ax.g, ax.b, 255);
+
+        if (ax.positive) dl->AddLine(center, proj[i].pos, IM_COL32(180, 180, 180, 160), 1.5f);
+
+        if (ax.positive)
+        {
+            dl->AddCircleFilled(proj[i].pos, r, col, 16);
+        }
+        else
+        {
+            dl->AddCircleFilled(proj[i].pos, r, IM_COL32(35, 35, 35, 220), 16);
+            dl->AddCircle(proj[i].pos, r, col, 16, 1.5f);
+        }
+
+        float dx = io.MousePos.x - proj[i].pos.x, dy = io.MousePos.y - proj[i].pos.y;
+        // later iterations are nearer to the camera (sorted back-to-front
+        // above) — a later match overwriting an earlier one is exactly
+        // "the front-most handle wins" for any overlap
+        if (clicked && dx * dx + dy * dy <= r * r) clickedAxis = proj[i].axisIndex;
+    }
+
+    if (clickedAxis >= 0)
+    {
+        // same orbit-pivot model UpdateFlyCamera's own alt-drag orbit uses
+        // — swing to the new angle around whatever point the camera is
+        // currently focused on, at the same distance, instead of jumping
+        // to some unrelated fixed position
+        Vec3 pivot = m_camPos + fwd * m_orbitDistance;
+        Vec3 n = kAxes[clickedAxis].dir;
+        if (fabsf(n.y) > 0.5f)
+        {
+            // top/bottom: perspective + a hardcoded world-up LookAt both
+            // degenerate at fwd exactly parallel to up — stop just short,
+            // same clamp UpdateFlyCamera already enforces on manual orbit
+            m_camPitch = n.y > 0.f ? -1.5f : 1.5f;
+            m_camYaw = 0.f;
+        }
+        else
+        {
+            m_camPitch = 0.f;
+            m_camYaw = atan2f(-n.x, n.z);
+        }
+        Vec3 newFwd(sinf(m_camYaw) * cosf(m_camPitch), sinf(m_camPitch), -cosf(m_camYaw) * cosf(m_camPitch));
+        m_camPos = pivot - newFwd * m_orbitDistance;
+    }
+
+    // m_navGizmoActive too, not just this frame's hover — once a drag
+    // starts on the gizmo the mouse routinely moves outside its small box,
+    // and the main viewport's own orbit/click-to-pick must stay suppressed
+    // for the rest of that same drag, not just while still hovering it
+    return mouseOver || m_navGizmoActive;
+}
+
 void ViewportPanel::OnImGui()
 {
     if (!ImGui::Begin(m_name.c_str(), &m_active))
+    {
+        ImGui::End();
+        return;
+    }
+
+    // Begin() still returns true for a docked tab that isn't the one on top
+    // (only its title bar exists) — without this check this panel's full
+    // scene + shadow + post-process render ran every frame even while the
+    // Game tab was the one actually showing, silently doubling GPU cost
+    if (ImGui::GetCurrentWindow()->Hidden)
     {
         ImGui::End();
         return;
@@ -254,6 +579,8 @@ void ViewportPanel::OnImGui()
         m_shadowCamera.set_aspect((float)w / (float)h);
         m_editor->renderer().draw_shadow_views(m_editor->scene(), &m_shadowCamera);
         m_editor->renderer().update_lights(m_editor->scene());
+        m_editor->renderer().capture_water_and_mirrors(m_editor->scene(), view, proj, m_camPos, m_shadowCamera,
+                                                        w, h);
 
         SceneRenderer::RenderView rv;
         rv.view = view;
@@ -263,9 +590,47 @@ void ViewportPanel::OnImGui()
         rv.h = h;
         rv.cam_pos = m_camPos;
         m_editor->renderer().draw_view_post(m_editor->scene(), rv);
+        m_editor->renderer().draw_scene_effects(m_editor->scene(), view, proj, m_camPos, m_shadowCamera);
+        m_editor->renderer().update_lensflares(m_editor->scene(), m_shadowCamera);
+
+        Vec3 camRight = Vec3::Cross(fwd, up).normalized();
 
         if (m_showGrid) m_editor->renderer().draw_grid(proj * view);
-        m_editor->renderer().draw_light_gizmos(proj * view, Vec3::Cross(fwd, up).normalized(), up);
+        m_editor->renderer().draw_light_gizmos(proj * view, camRight, up);
+        // fixed radius reads as a barely-visible speck at typical 2D ortho
+        // zoom levels (tuned for a close-up 3D perspective view instead) —
+        // scale by m_orbitDistance, the same "how zoomed out are we" signal
+        // already used for the 2D ortho half-height and pan/zoom speeds
+        float cursorRadius = m_is2D ? std::min(m_orbitDistance * 0.03f, 2.f) : 0.2f;
+
+        // project the cursor to screen space to see if the mouse is near
+        // it — GetCursorScreenPos() here is the image's own top-left
+        // (same value ImGui::Image() below will report via
+        // GetItemRectMin(), just read a little early since this whole
+        // block runs before that call)
+        float cursorHoverAlpha = 0.f;
+        {
+            Vec4 clip = (proj * view) * Vec4(m_editor->cursor_pos(), 1.f);
+            if (clip.w > 1e-4f)
+            {
+                Vec2 ndc(clip.x / clip.w, clip.y / clip.w);
+                ImVec2 imgPosNow = ImGui::GetCursorScreenPos();
+                ImVec2 screenPos(imgPosNow.x + (ndc.x * 0.5f + 0.5f) * (float)w,
+                                 imgPosNow.y + (1.f - (ndc.y * 0.5f + 0.5f)) * (float)h);
+                ImVec2 mouse = ImGui::GetMousePos();
+                float dx = mouse.x - screenPos.x, dy = mouse.y - screenPos.y;
+                float dist = sqrtf(dx * dx + dy * dy);
+                // fades in over a 25px band starting 10px out from the
+                // cursor's own drawn radius-ish screen size — close enough
+                // without needing the exact projected radius in pixels
+                const float innerPx = 14.f, falloffPx = 25.f;
+                cursorHoverAlpha = 1.f - (dist - innerPx) / falloffPx;
+                if (cursorHoverAlpha < 0.f) cursorHoverAlpha = 0.f;
+                if (cursorHoverAlpha > 1.f) cursorHoverAlpha = 1.f;
+            }
+        }
+        m_editor->renderer().draw_cursor3d(proj * view, m_editor->cursor_pos(), camRight, up, cursorRadius,
+                                           cursorHoverAlpha);
 
         if (Node* selNodeForBounds = m_editor->selected())
         {
@@ -275,12 +640,66 @@ void ViewportPanel::OnImGui()
                 {
                     BoundingBox wb = BoundingBox::TransformBoundingBox(mi->get_mesh()->bounds(), mi->get_world_matrix());
                     m_editor->renderer().draw_wire_box(proj * view, wb.center(), (wb.max - wb.min) * 0.5f);
+
+                    // Inspector's Surfaces list picks one submesh at a time —
+                    // highlight just that surface's own bounds in a
+                    // different color so it's obvious which one is selected
+                    int surfIdx = m_editor->selected_surface();
+                    const std::vector<Surface>& surfaces = mi->get_mesh()->surfaces();
+                    if (surfIdx >= 0 && surfIdx < (int)surfaces.size())
+                    {
+                        BoundingBox sb = BoundingBox::TransformBoundingBox(surfaces[surfIdx].bounds, mi->get_world_matrix());
+                        m_editor->renderer().draw_wire_box(proj * view, sb.center(), (sb.max - sb.min) * 0.5f, 255,
+                                                           220, 0);
+                    }
                 }
             }
             else if (Camera3D* cam = selNodeForBounds->as<Camera3D>())
             {
                 m_editor->renderer().draw_camera_frustum(proj * view, cam->get_world_matrix(), cam->get_fov(),
                                                          cam->get_aspect(), cam->get_near(), cam->get_far());
+            }
+            else if (LensFlareNode* lf = selNodeForBounds->as<LensFlareNode>())
+            {
+                m_editor->renderer().draw_wire_box(proj * view, lf->get_global_position(), Vec3(0.3f, 0.3f, 0.3f));
+            }
+            else if (BillboardNode* bb = selNodeForBounds->as<BillboardNode>())
+            {
+                Vec2 size = bb->get_size();
+                Mat4 rot(bb->get_global_rotation());
+                m_editor->renderer().draw_wire_quad(proj * view, bb->get_global_position(),
+                                                    rot * Vec3(1.f, 0.f, 0.f), rot * Vec3(0.f, 1.f, 0.f),
+                                                    size.x * 0.5f, size.y * 0.5f);
+            }
+            else if (WaterNode* wt = selNodeForBounds->as<WaterNode>()) // matches OceanNode too
+            {
+                float half = wt->get_size();
+                m_editor->renderer().draw_wire_quad(proj * view, wt->get_global_position(), Vec3(1.f, 0.f, 0.f),
+                                                    Vec3(0.f, 0.f, 1.f), half, half);
+            }
+            else if (MirrorNode* mr = selNodeForBounds->as<MirrorNode>())
+            {
+                Mat4 rot(mr->get_global_rotation());
+                float half = mr->get_size();
+                m_editor->renderer().draw_wire_quad(proj * view, mr->plane_point(), rot * Vec3(1.f, 0.f, 0.f),
+                                                    rot * Vec3(0.f, 0.f, 1.f), half, half);
+            }
+            else if (GrassSystemNode* gs = selNodeForBounds->as<GrassSystemNode>())
+            {
+                m_editor->renderer().draw_wire_box(proj * view, gs->get_global_position(), Vec3(0.4f, 0.4f, 0.4f),
+                                                   80, 220, 100);
+            }
+            else if (WayPointNode* wpForBounds = selNodeForBounds->as<WayPointNode>())
+            {
+                Mat4 worldM = wpForBounds->get_world_matrix();
+                std::vector<Vec3> worldPts;
+                for (const Vec3& p : wpForBounds->points())
+                {
+                    Vec4 wp4 = worldM * Vec4(p, 1.f);
+                    worldPts.push_back(Vec3(wp4.x, wp4.y, wp4.z));
+                }
+                m_editor->renderer().draw_waypoint_path(proj * view, worldPts, wpForBounds->closed,
+                                                        m_editor->selected_waypoint());
             }
         }
 
@@ -314,14 +733,66 @@ void ViewportPanel::OnImGui()
             dl->AddText(pos, IM_COL32(255, 255, 255, 255), fpsText);
         }
 
+        // nav cube, top-right (left of the FPS text's usual reading spot,
+        // dropped a bit lower to give it room) — 2D-only skip: nothing for
+        // an axis-orientation cube to show while already looking straight
+        // down with no meaningful "forward"
+        bool overNavCube = false;
+        if (!m_is2D)
+        {
+            ImVec2 imgTopLeft = ImGui::GetItemRectMin();
+            float navSize = 64.f;
+            ImVec2 navMin(imgTopLeft.x + avail.x - navSize - 10.f, imgTopLeft.y + 28.f);
+            overNavCube = DrawNavCube(fwd, up, navMin, navSize);
+        }
+
         // gizmo overlay, drawn over the image we just placed
         ImGuizmo::SetDrawlist();
         ImVec2 imgPos = ImGui::GetItemRectMin();
         ImGuizmo::SetRect(imgPos.x, imgPos.y, avail.x, avail.y);
 
         Node* selNode = m_editor->selected();
-        Node3D* sel = (m_gizmoOperation >= 0 && selNode) ? selNode->as<Node3D>() : nullptr;
-        if (sel)
+        // A WayPointNode with a point selected (see Editor::selected_waypoint())
+        // gets the gizmo attached to THAT POINT's world position instead of
+        // the node's own transform — dragging moves just the point. No
+        // point selected falls through to the normal whole-node gizmo below.
+        WayPointNode* selWp = selNode ? selNode->as<WayPointNode>() : nullptr;
+        int wpIndex = m_editor->selected_waypoint();
+        bool editingWaypoint = selWp && wpIndex >= 0 && wpIndex < (int)selWp->points().size();
+
+        Node3D* sel = (!editingWaypoint && m_gizmoOperation >= 0 && selNode) ? selNode->as<Node3D>() : nullptr;
+        if (editingWaypoint && m_gizmoOperation == ImGuizmo::TRANSLATE) // a point has no rotation/scale of its own
+        {
+            Mat4 nodeWorld = selWp->get_world_matrix();
+            Vec3 localPos = selWp->points()[wpIndex];
+            Vec4 worldPos4 = nodeWorld * Vec4(localPos, 1.f);
+            Mat4 pointWorld = Mat4::Translate(Vec3(worldPos4.x, worldPos4.y, worldPos4.z));
+
+            float snapValues[3] = {m_snapTranslate, m_snapTranslate, m_snapTranslate};
+            bool changed = ImGuizmo::Manipulate(view.x, proj.x, ImGuizmo::TRANSLATE, ImGuizmo::WORLD, pointWorld.x,
+                                                nullptr, m_snapEnabled ? snapValues : nullptr);
+            bool using_now = ImGuizmo::IsUsing();
+            if (using_now && !m_gizmoWasUsing) m_waypointDragStartLocal = localPos;
+            if (changed)
+            {
+                float t[3], r[3], s[3];
+                ImGuizmo::DecomposeMatrixToComponents(pointWorld.x, t, r, s);
+                Vec4 newLocal4 = Mat4::Inverse(nodeWorld) * Vec4(t[0], t[1], t[2], 1.f);
+                selWp->move_point(wpIndex, Vec3(newLocal4.x, newLocal4.y, newLocal4.z));
+            }
+            if (!using_now && m_gizmoWasUsing)
+            {
+                MoveWaypointCommand* cmd = new MoveWaypointCommand();
+                cmd->node = selWp;
+                cmd->index = wpIndex;
+                cmd->beforeLocal = m_waypointDragStartLocal;
+                cmd->afterLocal = selWp->points()[wpIndex];
+                // already applied live during the drag — record without re-applying
+                m_editor->commands().Execute(cmd);
+            }
+            m_gizmoWasUsing = using_now;
+        }
+        else if (sel)
         {
             // ImGuizmo::Manipulate operates in WORLD space regardless of
             // nesting — always correct to feed it. What needs care is
@@ -377,8 +848,69 @@ void ViewportPanel::OnImGui()
             m_gizmoWasUsing = using_now;
         }
 
-        if (imageHovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && !ImGui::GetIO().KeyAlt &&
-            !ImGuizmo::IsOver() && !ImGuizmo::IsUsing())
+        // Grass paint tool: LMB is repurposed to scatter clumps under the
+        // brush instead of selecting/moving the cursor, while Paint Mode
+        // is on and the current selection is a GrassSystemNode.
+        GrassSystemNode* grassPaintTarget = nullptr;
+        if (m_editor->grass_paint_active())
+            if (Node* sel = m_editor->selected())
+                grassPaintTarget = sel->as<GrassSystemNode>();
+
+        if (grassPaintTarget && imageHovered && !overNavCube && !ImGui::GetIO().KeyAlt && !ImGuizmo::IsOver() &&
+            !ImGuizmo::IsUsing() && ImGui::IsMouseDown(ImGuiMouseButton_Left))
+        {
+            ImVec2 mouse = ImGui::GetMousePos();
+            Vec3 rayOrigin, rayDir;
+            ScreenToRay(view, proj, mouse.x - imgPos.x, mouse.y - imgPos.y, w, h, rayOrigin, rayDir);
+            Vec3 hitPoint = RaycastWorldHit(m_editor->scene(), rayOrigin, rayDir);
+
+            if (ImGui::IsMouseClicked(ImGuiMouseButton_Left))
+            {
+                m_grassStrokeActive = true;
+                m_grassStrokeBeforeClumps = grassPaintTarget->clumps();
+                m_grassStrokeLastPos = hitPoint + Vec3(1.e6f, 0.f, 0.f); // force the first tick below
+            }
+
+            float radius = m_editor->grass_brush_radius();
+            if ((hitPoint - m_grassStrokeLastPos).length() > radius * 0.25f)
+            {
+                unsigned seed = (unsigned)(ImGui::GetTime() * 1000.0) ^ (unsigned)(hitPoint.x * 97.f) ^
+                                (unsigned)(hitPoint.z * 131.f);
+                grassPaintTarget->fillArea(hitPoint, radius * 2.f, radius * 2.f,
+                                           (int)m_editor->grass_brush_density(), m_editor->grass_brush_min_size(),
+                                           m_editor->grass_brush_max_size(), seed);
+                grassPaintTarget->build();
+                m_grassStrokeLastPos = hitPoint;
+            }
+        }
+
+        if (m_grassStrokeActive && ImGui::IsMouseReleased(ImGuiMouseButton_Left))
+        {
+            m_grassStrokeActive = false;
+            if (grassPaintTarget && grassPaintTarget->clumps().size() != m_grassStrokeBeforeClumps.size())
+            {
+                PaintGrassCommand* cmd = new PaintGrassCommand();
+                cmd->node = grassPaintTarget;
+                cmd->before = m_grassStrokeBeforeClumps;
+                cmd->after = grassPaintTarget->clumps();
+                // already applied live during the stroke — record without re-applying (see TransformCommand)
+                m_editor->commands().Execute(cmd);
+            }
+        }
+
+        if (!grassPaintTarget && imageHovered && !overNavCube && ImGui::IsMouseClicked(ImGuiMouseButton_Left) &&
+            ImGui::GetIO().KeyShift && !ImGui::GetIO().KeyAlt && !ImGuizmo::IsOver() && !ImGuizmo::IsUsing())
+        {
+            // Shift+Click moves the 3D cursor (Blender-style) instead of
+            // selecting — lands on whatever mesh is under the cursor, or on
+            // the y=0 ground plane if nothing's there
+            ImVec2 mouse = ImGui::GetMousePos();
+            Vec3 rayOrigin, rayDir;
+            ScreenToRay(view, proj, mouse.x - imgPos.x, mouse.y - imgPos.y, w, h, rayOrigin, rayDir);
+            m_editor->set_cursor_pos(RaycastWorldHit(m_editor->scene(), rayOrigin, rayDir));
+        }
+        else if (!grassPaintTarget && imageHovered && !overNavCube && ImGui::IsMouseClicked(ImGuiMouseButton_Left) &&
+                 !ImGui::GetIO().KeyAlt && !ImGuizmo::IsOver() && !ImGuizmo::IsUsing())
         {
             ImVec2 mouse = ImGui::GetMousePos();
             Vec3 rayOrigin, rayDir;
@@ -386,8 +918,10 @@ void ViewportPanel::OnImGui()
 
             float bestT = FLT_MAX;
             Node* bestNode = nullptr;
-            PickNodeRec(&m_editor->scene().root(), rayOrigin, rayDir, bestT, bestNode);
-            m_editor->set_selected(bestNode);
+            int bestWaypointIdx = -1;
+            PickNodeRec(&m_editor->scene().root(), rayOrigin, rayDir, bestT, bestNode, &bestWaypointIdx);
+            m_editor->set_selected(bestNode); // resets selected_waypoint() to -1 first
+            if (bestNode && bestNode->as<WayPointNode>()) m_editor->set_selected_waypoint(bestWaypointIdx);
         }
     }
 

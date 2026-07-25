@@ -51,7 +51,9 @@ public:
 
     void set_size(float w, float h) { m_size = Vec2(w, h); }
     void set_size(const Vec2& s) { m_size = s; }
+    const Vec2& get_size() const { return m_size; }
     void set_color(const Vec4& c) { m_color = c; }
+    const Vec4& get_color() const { return m_color; }
     void set_view_mode(BillboardViewMode m) { m_viewMode = m; }
     BillboardViewMode view_mode() const { return m_viewMode; }
 
@@ -63,6 +65,7 @@ public:
         m_uvRect = Vec4(u0, v0, w, h);
         m_animated = false;
     }
+    const Vec4& get_uv_rect() const { return m_uvRect; }
     // convenience: an NxM grid, pick a fixed cell (col,row) — 0-based,
     // clamped. Switches off animation if it was on.
     void set_atlas_grid(int cols, int rows, int col, int row)

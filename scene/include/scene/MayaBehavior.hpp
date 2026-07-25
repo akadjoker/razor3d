@@ -10,11 +10,25 @@
 class MayaBehavior : public Behavior
 {
 public:
+    static constexpr NodeType ClassType = NT_BEHAVIOR_MAYA;
+
     explicit MayaBehavior(const std::string& name = "Maya");
 
+    bool is_a(NodeType t) const override { return t == NT_BEHAVIOR_MAYA || Behavior::is_a(t); }
+
     void set_target_point(const Vec3& t) { m_target = t; }
+    const Vec3& get_target_point() const { return m_target; }
     void set_distance(float d) { m_distance = d; }
+    float get_distance() const { return m_distance; }
     void set_distance_limits(float mn, float mx) { m_minDist = mn; m_maxDist = mx; }
+    float get_min_distance() const { return m_minDist; }
+    float get_max_distance() const { return m_maxDist; }
+    void set_orbit_speed(float s) { m_orbitSpeed = s; }
+    float get_orbit_speed() const { return m_orbitSpeed; }
+    void set_pan_speed(float s) { m_panSpeed = s; }
+    float get_pan_speed() const { return m_panSpeed; }
+    void set_zoom_speed(float s) { m_zoomSpeed = s; }
+    float get_zoom_speed() const { return m_zoomSpeed; }
 
 protected:
     void _ready() override;

@@ -9,11 +9,18 @@
 class OscillateBehavior : public Behavior
 {
 public:
+    static constexpr NodeType ClassType = NT_BEHAVIOR_OSCILLATE;
+
     explicit OscillateBehavior(const std::string& name = "Oscillate");
 
+    bool is_a(NodeType t) const override { return t == NT_BEHAVIOR_OSCILLATE || Behavior::is_a(t); }
+
     void set_axis(const Vec3& axis) { m_axis = axis; }
+    const Vec3& get_axis() const { return m_axis; }
     void set_amplitude(float a) { m_amplitude = a; }
+    float get_amplitude() const { return m_amplitude; }
     void set_frequency(float hz) { m_frequency = hz; } // cycles per second
+    float get_frequency() const { return m_frequency; }
 
 protected:
     void _ready() override;

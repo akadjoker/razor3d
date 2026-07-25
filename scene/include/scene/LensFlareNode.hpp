@@ -32,6 +32,7 @@ public:
     void set_enabled(bool e)  { m_enabled = e; }
     bool is_enabled() const   { return m_enabled; }
     void set_sun_color(const Vec3& c) { m_sunColor = c; }
+    const Vec3& get_sun_color() const { return m_sunColor; }
 
     void add_flare(const Element& e) { m_flares.push_back(e); }
     void clear_flares()              { m_flares.clear(); }

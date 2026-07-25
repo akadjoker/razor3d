@@ -4,6 +4,8 @@
 #include <coregl/gl_texture.hpp>
 #include <scene/Math.hpp>
 #include <scene/Camera3D.hpp>
+#include <scene/GrassSystemNode.hpp>
+#include <imgui.h>
 #include "../EditorPanel.hpp"
 
 // The 3D viewport — the load-bearing panel. Renders the Editor's Scene into
@@ -35,6 +37,19 @@ private:
     // matrices already local to that function) — see its own comment on
     // the v1 local-vs-world-transform simplification for nested nodes.
 
+    // Blender/Unity-style axis nav gizmo, drawn as a 2D overlay (ImGui draw
+    // list, not gl::Batch — its handle positions are computed on the CPU
+    // every frame anyway for click/drag-testing, so drawing straight from
+    // that same data avoids a second, GL-projection-matrix-based source of
+    // truth). A plain click on a handle snaps the camera to that axis; a
+    // drag starting anywhere on the gizmo free-orbits it instead (same feel
+    // as the viewport's own Alt+drag), tracked via m_navGizmoActive across
+    // frames since a press-then-drag spans more than one. Returns true if
+    // the mouse is within its box (callers use this to suppress the main
+    // viewport's own click-to-pick underneath it).
+    bool DrawNavCube(const Vec3& fwd, const Vec3& up, ImVec2 boxMin, float boxSize);
+    bool m_navGizmoActive = false; // this press started on the gizmo — set on press, cleared on release
+
     gl::FrameBuffer m_fbo;
     gl::Texture m_colorTex;
     gl::Texture m_depthTex;
@@ -59,6 +74,7 @@ private:
     int m_gizmoOperation = 0; // ImGuizmo::OPERATION cast to int (TRANSLATE default) — see DrawToolbar/DrawGizmo
     bool m_gizmoWasUsing = false; // last frame's ImGuizmo::IsUsing(), to detect drag-release for undo
     Vec3 m_gizmoDragStartPos, m_gizmoDragStartEuler, m_gizmoDragStartScale; // captured on drag start, for the undo command
+    Vec3 m_waypointDragStartLocal; // same idea, for a WayPointNode point drag (see MoveWaypointCommand)
 
     bool m_showGrid = true;
     bool m_snapEnabled = false;
@@ -68,4 +84,15 @@ private:
     // m_orbitDistance as the ortho half-height) still work, WASD/look/orbit
     // don't (there's no "forward" to fly along when looking straight down)
     bool m_is2D = false;
+
+    // Grass paint stroke — active while LMB is held with Paint Mode on
+    // (see Editor::grass_paint_active()) over a selected GrassSystemNode.
+    // Ticks are throttled by distance from the last tick (not every frame,
+    // or a slow drag floods the same spot with a whole brush's worth of
+    // clumps per frame). One CommandStack entry per whole stroke (press to
+    // release), not per tick — same "one undo step per drag" shape as the
+    // gizmo's TransformCommand.
+    bool m_grassStrokeActive = false;
+    Vec3 m_grassStrokeLastPos;
+    std::vector<GrassSystemNode::Clump> m_grassStrokeBeforeClumps;
 };

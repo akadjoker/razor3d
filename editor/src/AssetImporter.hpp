@@ -10,10 +10,18 @@ class Project;
 class Mesh;
 
 // Static mesh formats AssetManager can load from a file (see its
-// load_*_mesh methods): the engine's native .h3d, plus .3ds/.obj/.ms3d/.b3d.
-// Skinned/animated formats (gltf, iqm, md2/md3 with keyframes) and BSP
-// aren't covered — no editor node type represents them yet.
+// load_*_mesh methods): the engine's native .h3d, plus .3ds/.obj/.ms3d/.b3d,
+// and the vertex/morph-animated .md2/.md3 (see IsMorphMeshFile below — a
+// MorphMeshInstance, not a plain MeshInstance, gets created for those).
+// Skeletal formats (gltf, iqm, animated b3d/h3d) and BSP aren't covered —
+// no editor node type/creation path represents them yet.
 bool IsSupportedMeshFile(const std::string& path);
+
+// The subset of IsSupportedMeshFile() that's vertex/morph-animated
+// (MD2/MD3) rather than static — CreateAssetMeshInstance() checks this to
+// decide whether to build a MorphMeshInstance instead of a plain
+// MeshInstance for a given imported asset.
+bool IsMorphMeshFile(const std::string& path);
 
 // Anything stb_image decodes (see AssetManager::loadTexture) — PNG/JPG/BMP/
 // TGA/GIF/PSD/HDR/...

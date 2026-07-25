@@ -47,6 +47,10 @@ public:
     // generated content (the caller fills it with Load2D/LoadArray/...)
     gl::Texture* createTexture(const char* name);
     gl::Texture* getTexture(const char* name);
+    // reverse lookup, O(n) over the registry — for tooling (editor asset
+    // pickers) that only has the pointer a Material ended up with, not the
+    // name it was registered under (e.g. a mesh loader's own texture loads)
+    std::string nameForTexture(const gl::Texture* tex) const;
     void unloadTexture(const char* name);
 
     gl::Shader* loadShader(const char* name, const char* vertPath, const char* fragPath);
@@ -127,6 +131,16 @@ public:
     // owner. Returns the existing mesh if `name` was already loaded.
     Mesh* load_md2_mesh(const char* name, const char* path, MorphKeyframes& outAnim,
                         std::vector<Material*>& out_mats, const char* textureDir = "");
+
+    // Both loaders above also cache a copy of outAnim/outTags internally
+    // under `name`, so a second call (e.g. re-selecting the same asset to
+    // create another instance) doesn't need its own long-lived MorphKeyframes/
+    // MorphTags — and the "already loaded, return existing mesh" early-out
+    // in both loaders also fills outAnim/outTags from this same cache now,
+    // instead of leaving them untouched (a real gap the cache also fixes).
+    // Null if `name` was never loaded via load_md2_mesh/load_md3_mesh.
+    const MorphKeyframes* getMorphKeyframes(const char* name) const;
+    const MorphTags* getMorphTags(const char* name) const;
 
     // Loads a Quake 3 MD3 (.md3) — multi-surface vertex/morph animation
     // with per-frame tags (named attachment points used to glue separate
@@ -238,6 +252,13 @@ private:
 
     struct Impl;
     Impl* m_impl;
+
+    // Impl (and therefore its morph-data maps) is only defined in
+    // AssetManager.cpp — load_md2_mesh/load_md3_mesh are member functions
+    // of this class but implemented in MD2Loader.cpp/MD3Loader.cpp for
+    // organization, so they go through this instead of touching m_impl
+    // directly. tags may be null (MD2 has none).
+    void cacheMorphData(const char* name, const MorphKeyframes& anim, const MorphTags* tags);
 };
 
 } // namespace assets

@@ -11,7 +11,11 @@
 class FreeFlyBehavior : public Behavior
 {
 public:
+    static constexpr NodeType ClassType = NT_BEHAVIOR_FREEFLY;
+
     explicit FreeFlyBehavior(const std::string& name = "FreeFly");
+
+    bool is_a(NodeType t) const override { return t == NT_BEHAVIOR_FREEFLY || Behavior::is_a(t); }
 
     void set_move_speed(float s) { m_move_speed = s; }
     float get_move_speed() const { return m_move_speed; }

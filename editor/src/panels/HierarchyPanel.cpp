@@ -2,6 +2,7 @@
 #include "../Editor.hpp"
 #include "../Command.hpp"
 #include "../Project.hpp"
+#include "../AssetImporter.hpp"
 #include <imgui.h>
 #include <IconsMaterialDesignIcons.h>
 #include <scene/Node.hpp>
@@ -9,6 +10,13 @@
 #include <scene/MeshInstance.hpp>
 #include <scene/Camera3D.hpp>
 #include <scene/LightNode.hpp>
+#include <scene/LensFlareNode.hpp>
+#include <scene/BillboardNode.hpp>
+#include <scene/WaterNode.hpp>
+#include <scene/OceanNode.hpp>
+#include <scene/MirrorNode.hpp>
+#include <scene/GrassSystemNode.hpp>
+#include <scene/WayPointNode.hpp>
 
 // Node is constructed unattached (not via Node::create_child, which attaches
 // immediately) so Do()/Undo() can toggle attachment the same way
@@ -101,50 +109,112 @@ void HierarchyPanel::DrawCreateMenu(Node* parent)
 {
     if (!ImGui::BeginMenu("Create")) return;
 
-    if (ImGui::MenuItem("Empty Node3D"))
+    if (ImGui::BeginMenu("Special Nodes"))
     {
-        m_pendingCreateParent = parent;
-        m_pendingCreatePrimitive = -1;
-    }
-    if (ImGui::MenuItem("Camera"))
-    {
-        m_pendingCreateParent = parent;
-        m_pendingCreatePrimitive = -2;
-    }
-    if (ImGui::MenuItem("Point Light"))
-    {
-        m_pendingCreateParent = parent;
-        m_pendingCreatePrimitive = -4;
-    }
-    if (ImGui::MenuItem("Spot Light"))
-    {
-        m_pendingCreateParent = parent;
-        m_pendingCreatePrimitive = -5;
-    }
-    ImGui::Separator();
-
-    static const PrimitiveType kPrimitives[] = {PrimitiveType::Cube,     PrimitiveType::Sphere,
-                                                PrimitiveType::Plane,    PrimitiveType::Cylinder,
-                                                PrimitiveType::Cone,     PrimitiveType::Capsule,
-                                                PrimitiveType::Torus};
-    static const char* kLabels[] = {"Cube", "Sphere", "Plane", "Cylinder", "Cone", "Capsule", "Torus"};
-    for (size_t i = 0; i < sizeof(kPrimitives) / sizeof(kPrimitives[0]); ++i)
-    {
-        if (ImGui::MenuItem(kLabels[i]))
+        if (ImGui::MenuItem("Empty Node3D"))
         {
             m_pendingCreateParent = parent;
-            m_pendingCreatePrimitive = (int)kPrimitives[i];
+            m_pendingCreatePrimitive = -1;
         }
+        if (ImGui::MenuItem("Camera"))
+        {
+            m_pendingCreateParent = parent;
+            m_pendingCreatePrimitive = -2;
+        }
+        if (ImGui::MenuItem("Point Light"))
+        {
+            m_pendingCreateParent = parent;
+            m_pendingCreatePrimitive = -4;
+        }
+        if (ImGui::MenuItem("Spot Light"))
+        {
+            m_pendingCreateParent = parent;
+            m_pendingCreatePrimitive = -5;
+        }
+        if (ImGui::MenuItem("Mesh Instance"))
+        {
+            m_pendingCreateParent = parent;
+            m_pendingCreatePrimitive = -6;
+        }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Blank — pick a shape and dimensions in the Inspector, or assign an imported mesh");
+        if (ImGui::MenuItem("Lens Flare"))
+        {
+            m_pendingCreateParent = parent;
+            m_pendingCreatePrimitive = -7;
+        }
+        if (ImGui::MenuItem("Billboard"))
+        {
+            m_pendingCreateParent = parent;
+            m_pendingCreatePrimitive = -8;
+        }
+        if (ImGui::MenuItem("Water"))
+        {
+            m_pendingCreateParent = parent;
+            m_pendingCreatePrimitive = -9;
+        }
+        if (ImGui::MenuItem("Ocean"))
+        {
+            m_pendingCreateParent = parent;
+            m_pendingCreatePrimitive = -10;
+        }
+        if (ImGui::MenuItem("Mirror"))
+        {
+            m_pendingCreateParent = parent;
+            m_pendingCreatePrimitive = -11;
+        }
+        if (ImGui::MenuItem("Grass"))
+        {
+            m_pendingCreateParent = parent;
+            m_pendingCreatePrimitive = -12;
+        }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Blank — pick a texture in the Inspector, then use Paint mode to scatter clumps");
+        if (ImGui::MenuItem("WayPoint"))
+        {
+            m_pendingCreateParent = parent;
+            m_pendingCreatePrimitive = -13;
+        }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Starts with one point at the 3D cursor — add more from the Inspector");
+        ImGui::EndMenu();
+    }
+
+    static const PrimitiveType k3DPrimitives[] = {PrimitiveType::Cube,    PrimitiveType::Sphere,
+                                                  PrimitiveType::Cylinder, PrimitiveType::Cone,
+                                                  PrimitiveType::Capsule, PrimitiveType::Torus};
+    static const char* k3DLabels[] = {"Cube", "Sphere", "Cylinder", "Cone", "Capsule", "Torus"};
+    if (ImGui::BeginMenu("3D"))
+    {
+        for (size_t i = 0; i < sizeof(k3DPrimitives) / sizeof(k3DPrimitives[0]); ++i)
+        {
+            if (ImGui::MenuItem(k3DLabels[i]))
+            {
+                m_pendingCreateParent = parent;
+                m_pendingCreatePrimitive = (int)k3DPrimitives[i];
+            }
+        }
+        ImGui::EndMenu();
+    }
+
+    if (ImGui::BeginMenu("2D"))
+    {
+        if (ImGui::MenuItem("Plane"))
+        {
+            m_pendingCreateParent = parent;
+            m_pendingCreatePrimitive = (int)PrimitiveType::Plane;
+        }
+        ImGui::EndMenu();
     }
 
     Project* project = m_editor->project();
     if (project && !project->assets().empty())
     {
-        ImGui::Separator();
         if (ImGui::BeginMenu("Mesh Asset"))
         {
             for (const AssetEntry& asset : project->assets())
             {
+                if (!IsSupportedMeshFile(asset.relativePath)) continue;
                 if (ImGui::MenuItem(asset.name.c_str()))
                 {
                     m_pendingCreateParent = parent;
@@ -168,6 +238,21 @@ static const char* NodeIcon(Node* node, bool hasChildren, bool open)
         case NT_LIGHT:
         case NT_POINTLIGHT:
         case NT_SPOTLIGHT: return ICON_MDI_LIGHTBULB_ON_OUTLINE;
+        case NT_LENSFLARE: return ICON_MDI_FLARE;
+        case NT_BILLBOARD: return ICON_MDI_IMAGE_OUTLINE;
+        case NT_WATER:
+        case NT_OCEAN: return ICON_MDI_WAVES;
+        case NT_MIRROR: return ICON_MDI_REFLECT_HORIZONTAL;
+        case NT_GRASSSYSTEM: return ICON_MDI_SPROUT;
+        case NT_WAYPOINT: return ICON_MDI_MAP_MARKER_PATH;
+        case NT_BEHAVIOR:
+        case NT_BEHAVIOR_FREEFLY:
+        case NT_BEHAVIOR_ORBIT:
+        case NT_BEHAVIOR_FOLLOW:
+        case NT_BEHAVIOR_OSCILLATE:
+        case NT_BEHAVIOR_ROTATOR:
+        case NT_BEHAVIOR_MAYA:
+        case NT_BEHAVIOR_CHARACTER: return ICON_MDI_COGS;
         default:
             if (hasChildren) return open ? ICON_MDI_FOLDER_OPEN_OUTLINE : ICON_MDI_FOLDER_OUTLINE;
             return ICON_MDI_AXIS_ARROW;
@@ -347,27 +432,40 @@ void HierarchyPanel::OnImGui()
         m_pendingCreatePrimitive = -1;
         m_pendingCreateAssetName.clear();
 
+        // every new node spawns at the 3D cursor (Blender-style) instead of
+        // always at the world origin — see ViewportPanel's Shift+Click
+        const Vec3& cursor = m_editor->cursor_pos();
+
         Node* node;
         if (primitive == -1)
         {
-            node = new Node3D("Node3D");
+            Node3D* n3d = new Node3D("Node3D");
+            n3d->set_position(cursor.x, cursor.y, cursor.z);
+            node = n3d;
         }
         else if (primitive == -2)
         {
             Camera3D* cam = CreateCamera(parent, "Camera");
+            cam->set_position(cursor.x, cursor.y, cursor.z);
             parent->remove_child(cam); // re-attached by CreateNodeCommand::Do() below, undoably
             node = cam;
         }
         else if (primitive == -3)
         {
             MeshInstance* mi = CreateAssetMeshInstance(parent, assetName, assetName);
-            if (mi) parent->remove_child(mi); // re-attached by CreateNodeCommand::Do() below, undoably
+            if (mi)
+            {
+                mi->set_position(cursor.x, cursor.y, cursor.z);
+                parent->remove_child(mi); // re-attached by CreateNodeCommand::Do() below, undoably
+            }
             node = mi;
         }
         else if (primitive == -4)
         {
             PointLight* light = CreatePointLight(parent, "PointLight");
-            light->set_position(0.f, 2.f, 0.f); // elevated a bit — sitting at the exact origin is easy to bury inside other geometry
+            // elevated a bit above the cursor — sitting at the exact spawn
+            // point is easy to bury inside other geometry
+            light->set_position(cursor.x, cursor.y + 2.f, cursor.z);
             // LightNode::intensity's own default (1.0) is close to
             // invisible against the shader's attenuation falloff — see
             // demos/shadows/main.cpp, which needs 60+ for a point light at
@@ -382,18 +480,86 @@ void HierarchyPanel::OnImGui()
             SpotLight* light = CreateSpotLight(parent, "SpotLight");
             // a spot light's default orientation (identity rotation, aimed
             // along -Z) hits nothing unless it happens to already face the
-            // scene — aim it at the origin from above so it lands on
+            // scene — aim it at the cursor from above so it lands on
             // whatever's actually there, like a point light does for free
-            light->set_position(0.f, 4.f, 2.f);
-            light->look_at(Vec3(0.f, 0.f, 0.f));
+            light->set_position(cursor.x, cursor.y + 4.f, cursor.z + 2.f);
+            light->look_at(cursor);
             light->intensity = 60.f; // see the point light comment above — 1.0 is nearly invisible
             parent->remove_child(light); // re-attached by CreateNodeCommand::Do() below, undoably
             node = light;
+        }
+        else if (primitive == -6)
+        {
+            // no mesh assigned — the Inspector's shape/dims picker (or the
+            // Asset combo) fills it in once this instance is selected
+            MeshInstance* mi = new MeshInstance("MeshInstance");
+            mi->set_position(cursor.x, cursor.y, cursor.z);
+            node = mi;
+        }
+        else if (primitive == -7)
+        {
+            LensFlareNode* flare = new LensFlareNode("LensFlare");
+            flare->set_position(cursor.x, cursor.y, cursor.z);
+            flare->init_default_flares(); // good-looking default set, matching the class's own intent
+            node = flare;
+        }
+        else if (primitive == -8)
+        {
+            // no texture assigned — the Inspector's texture combo fills it
+            // in once this instance is selected, same "blank until picked"
+            // shape as Mesh Instance above
+            BillboardNode* bb = new BillboardNode("Billboard");
+            bb->set_position(cursor.x, cursor.y, cursor.z);
+            node = bb;
+        }
+        else if (primitive == -9)
+        {
+            WaterNode* water = new WaterNode("Water");
+            water->set_position(cursor.x, cursor.y, cursor.z);
+            node = water;
+        }
+        else if (primitive == -10)
+        {
+            OceanNode* ocean = new OceanNode("Ocean");
+            ocean->set_position(cursor.x, cursor.y, cursor.z);
+            node = ocean;
+        }
+        else if (primitive == -11)
+        {
+            MirrorNode* mirror = new MirrorNode("Mirror");
+            mirror->set_position(cursor.x, cursor.y, cursor.z);
+            // faces along local +Y (see MirrorNode.hpp) — tilt 90° so it
+            // reads as a vertical wall mirror by default, the common case;
+            // rotate further in the Inspector for a floor puddle etc.
+            mirror->set_euler(Vec3(-90.f * (3.14159265f / 180.f), 0.f, 0.f));
+            node = mirror;
+        }
+        else if (primitive == -12)
+        {
+            // position is a pure locator for finding it in the Hierarchy/
+            // Viewport gizmo — draw_grass() applies no model matrix (see
+            // CLAUDE.md gotcha), so moving this node never moves the
+            // clumps themselves, only where painted world-space positions
+            // land is what matters
+            GrassSystemNode* grass = new GrassSystemNode("Grass");
+            grass->set_position(cursor.x, cursor.y, cursor.z);
+            node = grass;
+        }
+        else if (primitive == -13)
+        {
+            // node sits at the cursor and the first point is local (0,0,0)
+            // — together that lands point 0 exactly at the cursor, same
+            // "create at cursor" convention every other entry here uses
+            WayPointNode* wp = new WayPointNode("WayPoint");
+            wp->set_position(cursor.x, cursor.y, cursor.z);
+            wp->add_point(Vec3(0.f, 0.f, 0.f));
+            node = wp;
         }
         else
         {
             PrimitiveType type = (PrimitiveType)primitive;
             MeshInstance* mi = CreatePrimitiveMeshInstance(parent, type, PrimitiveTypeName(type));
+            mi->set_position(cursor.x, cursor.y, cursor.z);
             parent->remove_child(mi); // re-attached by CreateNodeCommand::Do() below, undoably
             mi->set_material(m_editor->scene().create_material(0.7f, 0.7f, 0.7f));
             node = mi;

@@ -35,8 +35,12 @@ public:
     {
         m_animator.add_clip(name, first, last, fps, loop);
     }
+    void remove_clip(const std::string& name) { m_animator.remove_clip(name); }
+    const std::unordered_map<std::string, MorphClip>& clips() const { return m_animator.clips(); }
     bool play(const std::string& name, float blendTime = 0.15f) { return m_animator.play(name, blendTime); }
     const std::string& current_clip() const { return m_animator.current_clip(); }
+    // frame range available to clip authoring in the Inspector (0-based, inclusive)
+    int frame_count() const { return m_keyframes.frame_count(); }
 
     // local transform (this instance's model space) of a tag by name.
     // Identity (and false) if the tag doesn't exist or this mesh has none.

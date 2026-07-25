@@ -258,6 +258,24 @@ public:
     void draw_wire_box(const Mat4& viewProj, const Vec3& center, const Vec3& halfExtent, gl::u8 r = 60,
                        gl::u8 g = 220, gl::u8 b = 255, gl::u8 a = 255);
 
+    // A wireframe rectangle outline in an arbitrary orientation (axisA/
+    // axisB need not be world-aligned) — for planar node markers whose
+    // extent is a size, not a mesh AABB (WaterNode/OceanNode/MirrorNode
+    // selection highlight in ViewportPanel; draw_wire_box can't represent
+    // MirrorNode's arbitrary rotation).
+    void draw_wire_quad(const Mat4& viewProj, const Vec3& center, const Vec3& axisA, const Vec3& axisB,
+                        float halfA, float halfB, gl::u8 r = 60, gl::u8 g = 220, gl::u8 b = 255,
+                        gl::u8 a = 255);
+
+    // A WayPointNode's points (already in world space — caller applies the
+    // node's world matrix), connected by a polyline (back to point 0 too if
+    // `closed`) plus a small wire sphere per point. `highlightIndex` (-1 =
+    // none) draws that one point in `hr/hg/hb` instead of the base color,
+    // for the Inspector's point list / viewport click selection.
+    void draw_waypoint_path(const Mat4& viewProj, const std::vector<Vec3>& worldPoints, bool closed,
+                            int highlightIndex, gl::u8 r = 255, gl::u8 g = 200, gl::u8 b = 40,
+                            gl::u8 hr = 255, gl::u8 hg = 60, gl::u8 hb = 60);
+
     // A "3D label": projects `worldPos` through the camera and draws 2D
     // text there with the same embedded-font batch draw_stats() uses (no
     // separate font system — this is screen-space text pinned to a world
@@ -349,6 +367,46 @@ public:
     // (camRight/camUp orient it — pass the same basis the caller's own
     // camera uses); a spot light gets a cone instead of the circles.
     void draw_light_gizmos(const Mat4& viewProj, const Vec3& camRight, const Vec3& camUp);
+
+    // Blender-style 3D cursor marker: a billboarded circle with alternating
+    // red/white dashes plus a small crosshair, always drawn on top (no
+    // depth test) so it stays visible regardless of what's behind it.
+    // hoverAlpha (0..1, caller computes from screen-space mouse distance)
+    // fades in a larger, translucent filled disc behind it as feedback that
+    // the cursor is what's under the mouse right now — 0 draws no disc.
+    void draw_cursor3d(const Mat4& viewProj, const Vec3& pos, const Vec3& camRight, const Vec3& camUp,
+                       float radius = 0.2f, float hoverAlpha = 0.f);
+
+    // Populates the lens-flare list and draws it against `cam` — one call
+    // for both steps, same "v1 convenience" shape as update_lights(). Only
+    // render()'s own screen path did this before now; draw_view()/
+    // draw_view_post() callers (editor panels) got nothing without an
+    // explicit call to this. Safe to call every frame even with zero
+    // LensFlareNodes in the scene (no-ops).
+    void update_lensflares(Scene& scene, Camera3D& cam);
+
+    // render()'s screen path captures each WaterNode's reflection+
+    // refraction views and each MirrorNode's reflection view (plus each
+    // reflective Material's own env cubemap) itself, before its main
+    // draw_view() call. A draw_view()/draw_view_post() caller outside that
+    // path gets nothing for free — same "call it first or it's a silent
+    // no-op" shape as draw_shadow_views()/update_lights() above. Must run
+    // BEFORE the caller's own draw_view()/draw_view_post() call for this
+    // view (it renders extra views of its own, so it can't run after
+    // without clobbering whatever FBO is currently bound for the main view).
+    void capture_water_and_mirrors(Scene& scene, const Mat4& view, const Mat4& proj,
+                                   const Vec3& cameraPos, Camera3D& camera, int viewport_w, int viewport_h);
+
+    // Grass/trees/water/mirror surfaces/particles/decals/ribbon trails/
+    // billboards — render()'s screen path draws all of these itself right
+    // after its main draw_view() call, landing in whatever target that
+    // used. A draw_view()/draw_view_post() caller gets nothing for free
+    // without this, same shape as update_lensflares() above. Call once per
+    // view, right after draw_view()/draw_view_post() for that view — and
+    // only after capture_water_and_mirrors() already ran this frame, or any
+    // water/mirror surfaces sample stale/empty reflection textures.
+    void draw_scene_effects(Scene& scene, const Mat4& view, const Mat4& proj, const Vec3& cameraPos,
+                            Camera3D& camera);
 
 private:
     // Reads m_hdrColor (the main pass must already have rendered into

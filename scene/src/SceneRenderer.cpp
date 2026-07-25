@@ -1447,6 +1447,13 @@ void SceneRenderer::collect_lensflares(Node* node, std::vector<LensFlareNode*>& 
         collect_lensflares(child, out);
 }
 
+void SceneRenderer::update_lensflares(Scene& scene, Camera3D& cam)
+{
+    m_lensflares.clear();
+    collect_lensflares(&scene.root(), m_lensflares);
+    if (!m_lensflares.empty()) draw_lensflares(cam);
+}
+
 void SceneRenderer::draw_view(Scene& scene, const RenderView& v)
 {
     // cull against this view's own frustum
@@ -2065,33 +2072,10 @@ void SceneRenderer::render_fit(Scene& scene, int windowW, int windowH, int virtu
     m_outputH = 0;
 }
 
-void SceneRenderer::render(Scene& scene, int viewport_w, int viewport_h)
+void SceneRenderer::capture_water_and_mirrors(Scene& scene, const Mat4& view, const Mat4& proj,
+                                              const Vec3& cameraPos, Camera3D& camera, int viewport_w,
+                                              int viewport_h)
 {
-    if (!m_ready) return;
-    Camera3D* camera = scene.get_active_camera();
-
-    if (!camera) return; // nothing to see with
-
-    camera->set_viewport_size(viewport_w, viewport_h);
-    Mat4 proj = camera->get_projection_matrix();
-    Mat4 view = camera->get_view_matrix();
-    Vec3 cameraPos = camera->get_global_position();
-
-    // reset GL stats each frame so the overlay shows per-frame counts
-    gl::Renderer::ResetStats();
-
-    // collected before the shadow pass: splat pages cast shadows too
-    m_pagedTerrains.clear();
-    collect_paged_terrain(&scene.root(), m_pagedTerrains);
-    m_skinnedMeshes.clear();
-    collect_skinned(&scene.root(), m_skinnedMeshes);
-
-    // ── shadow views: one depth-only view per cascade ──
-    if (m_cascades > 0) draw_shadow_views(scene, camera);
-
-    // ── local lights: point cubemaps + spot maps ──
-    update_lights(scene);
-
     m_waters.clear();
     collect_water(&scene.root(), m_waters);
 
@@ -2166,8 +2150,8 @@ void SceneRenderer::render(Scene& scene, int viewport_w, int viewport_h)
         };
 
         Vec3 reflCamPos = reflectPoint(cameraPos);
-        Vec3 reflCamForward = reflectDir(camera->global_forward());
-        Vec3 reflCamUp = reflectDir(camera->global_up());
+        Vec3 reflCamForward = reflectDir(camera.global_forward());
+        Vec3 reflCamUp = reflectDir(camera.global_up());
 
         RenderView refl;
         refl.view = Mat4::LookAt(reflCamPos, reflCamPos + reflCamForward, reflCamUp);
@@ -2189,20 +2173,11 @@ void SceneRenderer::render(Scene& scene, int viewport_w, int viewport_h)
     // before the main view uses it (material-driven, not a dedicated node
     // — see Material::reflective in Material.hpp) ──
     capture_reflective_materials(scene, proj);
+}
 
-    // ── main view (into the HDR target when post-processing is on) ──
-    bool post = m_post_enabled && ensure_post_targets(viewport_w, viewport_h);
-    RenderView main_view;
-    main_view.view = view;
-    main_view.proj = proj;
-    main_view.target = post ? &m_hdrFbo : nullptr;
-    main_view.w = viewport_w;
-    main_view.h = viewport_h;
-    main_view.cam_pos = cameraPos;
-    if (m_wireframe) gl::Renderer::SetWireframe(true);
-    draw_view(scene, main_view);
-    if (m_wireframe) gl::Renderer::SetWireframe(false);
-
+void SceneRenderer::draw_scene_effects(Scene& scene, const Mat4& view, const Mat4& proj,
+                                       const Vec3& cameraPos, Camera3D& camera)
+{
     m_grassSystems.clear();
     collect_grass(&scene.root(), m_grassSystems);
     if (!m_grassSystems.empty()) draw_grass(proj * view);
@@ -2214,7 +2189,7 @@ void SceneRenderer::render(Scene& scene, int viewport_w, int viewport_h)
     // water surfaces draw last, depth-tested against the scene (they land
     // in whatever target the main view used)
     if (!m_waters.empty())
-        draw_water_surfaces(view, proj, cameraPos, camera->get_near(), camera->get_far());
+        draw_water_surfaces(view, proj, cameraPos, camera.get_near(), camera.get_far());
     if (!m_mirrors.empty()) draw_mirror_surfaces(view, proj, cameraPos);
 
     // particles: billboard toward the active camera, then draw over
@@ -2230,9 +2205,9 @@ void SceneRenderer::render(Scene& scene, int viewport_w, int viewport_h)
     if (!m_particleSystems.empty() || !m_decalSystems.empty() || !m_ribbonTrails.empty() ||
         !m_billboards.empty())
     {
-        Vec3 camRight = Mat4(camera->get_global_rotation()) * Vec3(1.f, 0.f, 0.f);
-        Vec3 camUp = Mat4(camera->get_global_rotation()) * Vec3(0.f, 1.f, 0.f);
-        Vec3 camForward = Mat4(camera->get_global_rotation()) * Vec3(0.f, 0.f, -1.f);
+        Vec3 camRight = Mat4(camera.get_global_rotation()) * Vec3(1.f, 0.f, 0.f);
+        Vec3 camUp = Mat4(camera.get_global_rotation()) * Vec3(0.f, 1.f, 0.f);
+        Vec3 camForward = Mat4(camera.get_global_rotation()) * Vec3(0.f, 0.f, -1.f);
         for (ParticleSystemNode* ps : m_particleSystems)
             ps->build_billboards(camRight, camUp);
         for (RibbonTrailNode* rt : m_ribbonTrails)
@@ -2243,11 +2218,54 @@ void SceneRenderer::render(Scene& scene, int viewport_w, int viewport_h)
         draw_ribbontrails(proj * view);
         draw_billboards(proj * view);
     }
+}
+
+void SceneRenderer::render(Scene& scene, int viewport_w, int viewport_h)
+{
+    if (!m_ready) return;
+    Camera3D* camera = scene.get_active_camera();
+
+    if (!camera) return; // nothing to see with
+
+    camera->set_viewport_size(viewport_w, viewport_h);
+    Mat4 proj = camera->get_projection_matrix();
+    Mat4 view = camera->get_view_matrix();
+    Vec3 cameraPos = camera->get_global_position();
+
+    // reset GL stats each frame so the overlay shows per-frame counts
+    gl::Renderer::ResetStats();
+
+    // collected before the shadow pass: splat pages cast shadows too
+    m_pagedTerrains.clear();
+    collect_paged_terrain(&scene.root(), m_pagedTerrains);
+    m_skinnedMeshes.clear();
+    collect_skinned(&scene.root(), m_skinnedMeshes);
+
+    // ── shadow views: one depth-only view per cascade ──
+    if (m_cascades > 0) draw_shadow_views(scene, camera);
+
+    // ── local lights: point cubemaps + spot maps ──
+    update_lights(scene);
+
+    capture_water_and_mirrors(scene, view, proj, cameraPos, *camera, viewport_w, viewport_h);
+
+    // ── main view (into the HDR target when post-processing is on) ──
+    bool post = m_post_enabled && ensure_post_targets(viewport_w, viewport_h);
+    RenderView main_view;
+    main_view.view = view;
+    main_view.proj = proj;
+    main_view.target = post ? &m_hdrFbo : nullptr;
+    main_view.w = viewport_w;
+    main_view.h = viewport_h;
+    main_view.cam_pos = cameraPos;
+    if (m_wireframe) gl::Renderer::SetWireframe(true);
+    draw_view(scene, main_view);
+    if (m_wireframe) gl::Renderer::SetWireframe(false);
+
+    draw_scene_effects(scene, view, proj, cameraPos, *camera);
 
     // lens flares: screen-space, additive, on top of everything
-    m_lensflares.clear();
-    collect_lensflares(&scene.root(), m_lensflares);
-    if (!m_lensflares.empty()) draw_lensflares(*camera);
+    update_lensflares(scene, *camera);
 
     if (post) run_post_chain(viewport_w, viewport_h, view, proj, cameraPos, nullptr);
 
@@ -2605,6 +2623,79 @@ void SceneRenderer::draw_light_gizmos(const Mat4& viewProj, const Vec3& camRight
     gl::Renderer::SetDepthWrite(true);
 }
 
+void SceneRenderer::draw_cursor3d(const Mat4& viewProj, const Vec3& pos, const Vec3& camRight, const Vec3& camUp,
+                                  float radius, float hoverAlpha)
+{
+    if (!m_gizmoBatchReady)
+    {
+        if (!m_gizmoBatch.Init()) return;
+        m_gizmoBatchReady = true;
+    }
+
+    // no depth test — the cursor is a UI-level marker, it should read
+    // through geometry the same way a mouse cursor would
+    gl::Renderer::SetDepthTest(false);
+    gl::Renderer::SetCull(gl::CullMode::NONE);
+
+    if (hoverAlpha > 0.f)
+    {
+        // filled disc behind the dashed ring, a little larger — hover
+        // feedback so the cursor reads as "clickable/draggable", not just
+        // a static marker
+        gl::Renderer::SetBlend(true);
+        gl::Renderer::SetBlendFactors(gl::BlendFactor::SRC_ALPHA, gl::BlendFactor::ONE_MINUS_SRC_ALPHA);
+
+        m_gizmoBatch.SetProjection(viewProj.x);
+        m_gizmoBatch.LoadIdentity();
+        m_gizmoBatch.SetMode(gl::RenderPrimitive::TRIANGLES);
+
+        const int kHoverSegments = 24;
+        float hoverRadius = radius * 1.7f;
+        gl::u8 a = (gl::u8)(hoverAlpha > 1.f ? 90.f : hoverAlpha * 90.f);
+        Vec3 prev = pos + camRight * hoverRadius;
+        for (int i = 1; i <= kHoverSegments; ++i)
+        {
+            float ang = (float)i / (float)kHoverSegments * 2.f * 3.14159265f;
+            Vec3 next = pos + (camRight * cosf(ang) + camUp * sinf(ang)) * hoverRadius;
+            m_gizmoBatch.SetColor(255, 220, 80, a);
+            m_gizmoBatch.Vertex3(pos.x, pos.y, pos.z);
+            m_gizmoBatch.Vertex3(prev.x, prev.y, prev.z);
+            m_gizmoBatch.Vertex3(next.x, next.y, next.z);
+            prev = next;
+        }
+        m_gizmoBatch.Render();
+    }
+
+    gl::Renderer::SetBlend(false);
+    m_gizmoBatch.SetProjection(viewProj.x);
+    m_gizmoBatch.LoadIdentity();
+    m_gizmoBatch.SetMode(gl::RenderPrimitive::LINES);
+
+    const int kSegments = 24;
+    Vec3 prev = pos + camRight * radius;
+    for (int i = 1; i <= kSegments; ++i)
+    {
+        float a = (float)i / (float)kSegments * 2.f * 3.14159265f;
+        Vec3 next = pos + (camRight * cosf(a) + camUp * sinf(a)) * radius;
+        m_gizmoBatch.SetColor(i % 2 == 0 ? 255 : 0, i % 2 == 0 ? 255 : 0, i % 2 == 0 ? 255 : 0, 255);
+        m_gizmoBatch.Vertex3(prev.x, prev.y, prev.z);
+        m_gizmoBatch.Vertex3(next.x, next.y, next.z);
+        prev = next;
+    }
+
+    m_gizmoBatch.SetColor(255, 40, 40, 255);
+    float s = radius * 0.6f;
+    Vec3 h0 = pos - camRight * s, h1 = pos + camRight * s;
+    Vec3 v0 = pos - camUp * s, v1 = pos + camUp * s;
+    m_gizmoBatch.Vertex3(h0.x, h0.y, h0.z);
+    m_gizmoBatch.Vertex3(h1.x, h1.y, h1.z);
+    m_gizmoBatch.Vertex3(v0.x, v0.y, v0.z);
+    m_gizmoBatch.Vertex3(v1.x, v1.y, v1.z);
+
+    m_gizmoBatch.Render();
+    gl::Renderer::SetDepthTest(true);
+}
+
 void SceneRenderer::draw_wire_sphere(Camera3D& camera, const Vec3& center, float radius, gl::u8 r, gl::u8 g,
                                      gl::u8 b, gl::u8 a)
 {
@@ -2659,6 +2750,91 @@ void SceneRenderer::draw_wire_box(const Mat4& viewProj, const Vec3& center, cons
     m_gizmoBatch.Render();
 
     gl::Renderer::SetBlend(false);
+    gl::Renderer::SetDepthWrite(true);
+}
+
+void SceneRenderer::draw_wire_quad(const Mat4& viewProj, const Vec3& center, const Vec3& axisA, const Vec3& axisB,
+                                   float halfA, float halfB, gl::u8 r, gl::u8 g, gl::u8 b, gl::u8 a)
+{
+    if (!m_gizmoBatchReady)
+    {
+        if (!m_gizmoBatch.Init()) return;
+        m_gizmoBatchReady = true;
+    }
+
+    gl::Renderer::SetDepthTest(true);
+    gl::Renderer::SetDepthWrite(false);
+    gl::Renderer::SetCull(gl::CullMode::NONE);
+    gl::Renderer::SetBlend(a < 255);
+    if (a < 255) gl::Renderer::SetBlendFactors(gl::BlendFactor::SRC_ALPHA, gl::BlendFactor::ONE_MINUS_SRC_ALPHA);
+
+    Vec3 p0 = center - axisA * halfA - axisB * halfB;
+    Vec3 p1 = center + axisA * halfA - axisB * halfB;
+    Vec3 p2 = center + axisA * halfA + axisB * halfB;
+    Vec3 p3 = center - axisA * halfA + axisB * halfB;
+
+    m_gizmoBatch.SetProjection(viewProj.x);
+    m_gizmoBatch.LoadIdentity();
+    m_gizmoBatch.SetMode(gl::RenderPrimitive::LINES);
+    m_gizmoBatch.SetColor(r, g, b, a);
+    m_gizmoBatch.Vertex3(p0.x, p0.y, p0.z);
+    m_gizmoBatch.Vertex3(p1.x, p1.y, p1.z);
+    m_gizmoBatch.Vertex3(p1.x, p1.y, p1.z);
+    m_gizmoBatch.Vertex3(p2.x, p2.y, p2.z);
+    m_gizmoBatch.Vertex3(p2.x, p2.y, p2.z);
+    m_gizmoBatch.Vertex3(p3.x, p3.y, p3.z);
+    m_gizmoBatch.Vertex3(p3.x, p3.y, p3.z);
+    m_gizmoBatch.Vertex3(p0.x, p0.y, p0.z);
+    m_gizmoBatch.Render();
+
+    gl::Renderer::SetBlend(false);
+    gl::Renderer::SetDepthWrite(true);
+}
+
+void SceneRenderer::draw_waypoint_path(const Mat4& viewProj, const std::vector<Vec3>& worldPoints, bool closed,
+                                       int highlightIndex, gl::u8 r, gl::u8 g, gl::u8 b, gl::u8 hr, gl::u8 hg,
+                                       gl::u8 hb)
+{
+    if (worldPoints.empty()) return;
+    if (!m_gizmoBatchReady)
+    {
+        if (!m_gizmoBatch.Init()) return;
+        m_gizmoBatchReady = true;
+    }
+
+    gl::Renderer::SetDepthTest(true);
+    gl::Renderer::SetDepthWrite(false);
+    gl::Renderer::SetCull(gl::CullMode::NONE);
+    gl::Renderer::SetBlend(false);
+
+    m_gizmoBatch.SetProjection(viewProj.x);
+    m_gizmoBatch.LoadIdentity();
+
+    if (worldPoints.size() > 1)
+    {
+        m_gizmoBatch.SetMode(gl::RenderPrimitive::LINES);
+        m_gizmoBatch.SetColor(r, g, b);
+        size_t segments = closed ? worldPoints.size() : worldPoints.size() - 1;
+        for (size_t i = 0; i < segments; ++i)
+        {
+            const Vec3& a = worldPoints[i];
+            const Vec3& c = worldPoints[(i + 1) % worldPoints.size()];
+            m_gizmoBatch.Vertex3(a.x, a.y, a.z);
+            m_gizmoBatch.Vertex3(c.x, c.y, c.z);
+        }
+    }
+
+    const float radius = 0.2f;
+    for (size_t i = 0; i < worldPoints.size(); ++i)
+    {
+        bool hi = (int)i == highlightIndex;
+        m_gizmoBatch.SetMode(gl::RenderPrimitive::LINES);
+        m_gizmoBatch.SetColor(hi ? hr : r, hi ? hg : g, hi ? hb : b);
+        const Vec3& p = worldPoints[i];
+        m_gizmoBatch.SphereWire(p.x, p.y, p.z, hi ? radius * 1.4f : radius, 4, 10);
+    }
+
+    m_gizmoBatch.Render();
     gl::Renderer::SetDepthWrite(true);
 }
 

@@ -36,6 +36,19 @@ enum NodeType : unsigned short
     NT_TAGATTACHMENT,
     NT_BILLBOARD,
     NT_BSPENTITYINSTANCE,
+    NT_WAYPOINT,
+
+    // concrete Behavior controllers — each needs its own value; without one
+    // they all inherit NT_BEHAVIOR from the base class and as<T>()/is_a()
+    // can't tell them apart (every one of the 7 collapses onto whichever
+    // is checked first in an if/else-if chain)
+    NT_BEHAVIOR_FREEFLY,
+    NT_BEHAVIOR_ORBIT,
+    NT_BEHAVIOR_FOLLOW,
+    NT_BEHAVIOR_OSCILLATE,
+    NT_BEHAVIOR_ROTATOR,
+    NT_BEHAVIOR_MAYA,
+    NT_BEHAVIOR_CHARACTER,
 
     NT_COUNT
 };

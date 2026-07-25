@@ -53,8 +53,7 @@ int main(int, char**)
 
     bool sdl2BackendOk = ImGui_ImplSDL2_InitForOpenGL(window, glContext);
     bool gl3BackendOk = ImGui_ImplOpenGL3_Init("#version 430 core");
-    printf("ImGui_ImplSDL2_InitForOpenGL: %s | ImGui_ImplOpenGL3_Init: %s\n", sdl2BackendOk ? "ok" : "FAILED",
-          gl3BackendOk ? "ok" : "FAILED");
+    printf("ImGui Init OpenGL: %s", sdl2BackendOk ? "ok" : "FAILED");
 
     {
         Editor editor(window, glContext);

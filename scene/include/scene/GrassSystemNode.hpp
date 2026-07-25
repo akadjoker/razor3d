@@ -31,6 +31,16 @@ public:
 
     bool is_a(NodeType t) const override { return t == NT_GRASSSYSTEM || Node3D::is_a(t); }
 
+    // world-space (draw_grass() applies no model matrix — see SceneRenderer
+    // gotcha in CLAUDE.md; this node's own Node3D position/rotation/scale
+    // has NO effect on where clumps render, only the positions baked here)
+    struct Clump
+    {
+        Vec3 pos;
+        Vec2 size;
+        Vec4 color;
+    };
+
     void addClump(const Vec3& pos, const Vec2& size = Vec2(0.8f, 1.0f),
                   const Vec4& color = Vec4(1, 1, 1, 1));
     // scatters `count` clumps in a world-space rect centered on `center`
@@ -38,6 +48,13 @@ public:
                   float maxSize = 1.2f, unsigned seed = 42);
     void build(); // bakes m_clumps into the static mesh — call after adding
     void clear();
+
+    const std::vector<Clump>& clumps() const { return m_clumps; }
+    // wholesale replace (undo/redo, scene load) — caller must call build()
+    // afterward, same as addClump()/fillArea()
+    void set_clumps(const std::vector<Clump>& c) { m_clumps = c; }
+    int max_clumps() const { return m_maxClumps; }
+    GrassType grass_type() const { return m_grassType; }
 
     gl::Texture* texture = nullptr; // non-owning (AssetManager)
 
@@ -73,12 +90,6 @@ protected:
     void _release_gpu() override { m_mesh.release_gpu(); }
 
 private:
-    struct Clump
-    {
-        Vec3 pos;
-        Vec2 size;
-        Vec4 color;
-    };
     void addQuad(std::vector<MeshVertex>& v, const Vec3& center, const Vec3& right, const Vec3& up,
                  const Vec2& size, const Vec4& color);
 

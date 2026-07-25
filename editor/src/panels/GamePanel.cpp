@@ -2,6 +2,7 @@
 #include "../Editor.hpp"
 #include <coregl/gl_renderer.hpp>
 #include <imgui.h>
+#include <imgui_internal.h> // window->Hidden — skip the render when this panel is a docked-but-inactive tab
 #include <scene/Camera3D.hpp>
 
 namespace
@@ -76,6 +77,16 @@ void GamePanel::OnImGui()
         return;
     }
 
+    // Begin() still returns true for a docked tab that isn't the one on top
+    // (only its title bar exists) — without this check this panel's full
+    // scene + shadow + post-process render ran every frame even while the
+    // Viewport tab was the one actually showing, silently doubling GPU cost
+    if (ImGui::GetCurrentWindow()->Hidden)
+    {
+        ImGui::End();
+        return;
+    }
+
     DrawToolbar();
 
     Camera3D* cam = m_editor->scene().get_active_camera();
@@ -105,6 +116,9 @@ void GamePanel::OnImGui()
         cam->set_viewport_size(renderW, renderH);
         m_editor->renderer().draw_shadow_views(m_editor->scene(), cam);
         m_editor->renderer().update_lights(m_editor->scene());
+        m_editor->renderer().capture_water_and_mirrors(m_editor->scene(), cam->get_view_matrix(),
+                                                        cam->get_projection_matrix(), cam->get_global_position(),
+                                                        *cam, renderW, renderH);
 
         SceneRenderer::RenderView rv;
         rv.view = cam->get_view_matrix();
@@ -114,6 +128,8 @@ void GamePanel::OnImGui()
         rv.h = renderH;
         rv.cam_pos = cam->get_global_position();
         m_editor->renderer().draw_view_post(m_editor->scene(), rv);
+        m_editor->renderer().draw_scene_effects(m_editor->scene(), rv.view, rv.proj, rv.cam_pos, *cam);
+        m_editor->renderer().update_lensflares(m_editor->scene(), *cam);
 
         gl::Renderer::BindScreen();
         int windowW, windowH;
