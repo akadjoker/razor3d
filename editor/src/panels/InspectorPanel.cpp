@@ -19,6 +19,7 @@
 #include <scene/WayPointNode.hpp>
 #include <scene/MorphMeshInstance.hpp>
 #include <scene/TerrainNode.hpp>
+#include <scene/ParticleSystemNode.hpp>
 #include <scene/Behavior.hpp>
 #include <scene/FreeFlyBehavior.hpp>
 #include <scene/OrbitBehavior.hpp>
@@ -885,6 +886,231 @@ void InspectorPanel::DrawWayPoint(WayPointNode* wp)
     }
 }
 
+// Affectors (Vortex/Attractor/Turbulence/ColorOverLifetime/SizeOverLifetime)
+// aren't exposed here — none of the 3 test games use anything beyond plain
+// gravity/drag, which are their own base fields (see the node's own
+// comment), and a generic affector-list editor is explicitly the bigger
+// "Full Particle editor tied to Prefabs" item, not this pass. maxParticles
+// is a construction-only param (fixed-size m_particles array) — shown
+// read-only, same "delete + recreate to change" limit as Grass's blade
+// type/a primitive's shape.
+void InspectorPanel::DrawParticleSystem(ParticleSystemNode* ps)
+{
+    if (!ImGuiPropertyGrid::Section("Particle System")) return;
+
+    ImGui::Text("Active: %d / %d", ps->active_count(), ps->max_particles());
+    ImGui::SameLine();
+    if (ps->getState() == EmitterState::Playing)
+    {
+        if (ImGui::SmallButton("Pause")) ps->pause();
+    }
+    else
+    {
+        if (ImGui::SmallButton("Play")) ps->play();
+    }
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Stop")) ps->stop();
+
+    ImGuiPropertyGrid::Begin("ps_grid");
+    DrawTextureCombo(m_editor, "Texture", ps->texture);
+    static const char* kBlendModes[] = {"Alpha", "Additive", "Multiply", "Screen"};
+    int blend = (int)ps->blend;
+    ImGuiPropertyGrid::Label("Blend");
+    if (ImGui::Combo("##psblend", &blend, kBlendModes, 4)) ps->blend = (ParticleBlendMode)blend;
+    ImGuiPropertyGrid::End();
+
+    if (ImGuiPropertyGrid::Section("Emission"))
+    {
+        static const char* kEmissionModes[] = {"Continuous", "Burst", "One Shot", "Pulse"};
+        int mode = (int)ps->emission_mode();
+        float rate = ps->emission_rate();
+        int burstCount = ps->burst_count();
+        float burstInterval = ps->burst_interval();
+        int oneShotCount = ps->one_shot_count();
+        float pulseRate = ps->pulse_rate();
+        int perPulse = ps->particles_per_pulse();
+
+        ImGuiPropertyGrid::Begin("ps_emission_grid");
+        ImGuiPropertyGrid::Label("Mode");
+        bool modeChanged = ImGui::Combo("##psemitmode", &mode, kEmissionModes, 4);
+        bool paramsChanged = false;
+        switch ((EmissionMode)mode)
+        {
+            case EmissionMode::Continuous:
+                paramsChanged |= ImGuiPropertyGrid::DragFloat("Rate (per sec)", &rate, 0.5f, 0.f, 10000.f);
+                break;
+            case EmissionMode::Burst:
+                paramsChanged |= ImGuiPropertyGrid::DragInt("Count", &burstCount, 1.f, 0, 100000);
+                paramsChanged |= ImGuiPropertyGrid::DragFloat("Interval (sec)", &burstInterval, 0.05f, 0.01f, 600.f);
+                break;
+            case EmissionMode::OneShot:
+                paramsChanged |= ImGuiPropertyGrid::DragInt("Count", &oneShotCount, 1.f, 0, 100000);
+                break;
+            case EmissionMode::Pulse:
+                paramsChanged |= ImGuiPropertyGrid::DragFloat("Rate (per sec)", &pulseRate, 0.05f, 0.01f, 1000.f);
+                paramsChanged |= ImGuiPropertyGrid::DragInt("Per Pulse", &perPulse, 1.f, 1, 10000);
+                break;
+        }
+        ImGuiPropertyGrid::End();
+
+        if (modeChanged || paramsChanged)
+        {
+            switch ((EmissionMode)mode)
+            {
+                case EmissionMode::Continuous: ps->setContinuous(rate); break;
+                case EmissionMode::Burst: ps->setBurst(burstCount, burstInterval); break;
+                case EmissionMode::OneShot: ps->setOneShot(oneShotCount); break;
+                case EmissionMode::Pulse: ps->setPulse(pulseRate, perPulse); break;
+            }
+        }
+    }
+
+    if (ImGuiPropertyGrid::Section("Shape"))
+    {
+        static const char* kShapes[] = {"Point", "Sphere", "Box", "Cone", "Circle", "Ring"};
+        int shape = (int)ps->emitter_shape();
+        float radius = ps->shape_radius();
+        float innerRadius = ps->shape_inner_radius();
+        float coneAngle = ps->shape_cone_angle_deg();
+        Vec3 boxSize = ps->shape_box_size();
+
+        ImGuiPropertyGrid::Begin("ps_shape_grid");
+        ImGuiPropertyGrid::Label("Shape");
+        bool shapeChanged = ImGui::Combo("##psshape", &shape, kShapes, 6);
+        bool shapeParamsChanged = false;
+        switch ((EmitterShape)shape)
+        {
+            case EmitterShape::Sphere:
+                shapeParamsChanged |= ImGuiPropertyGrid::DragFloat("Radius", &radius, 0.05f, 0.f, 1000.f);
+                break;
+            case EmitterShape::Box:
+                ImGuiPropertyGrid::Label("Size");
+                shapeParamsChanged |= ImGui::DragFloat3("##psboxsize", &boxSize.x, 0.05f, 0.f, 1000.f);
+                break;
+            case EmitterShape::Cone:
+                shapeParamsChanged |= ImGuiPropertyGrid::DragFloat("Angle (deg)", &coneAngle, 0.5f, 0.f, 179.f);
+                shapeParamsChanged |= ImGuiPropertyGrid::DragFloat("Base Radius", &radius, 0.02f, 0.f, 100.f);
+                break;
+            case EmitterShape::Circle:
+                shapeParamsChanged |= ImGuiPropertyGrid::DragFloat("Radius", &radius, 0.05f, 0.f, 1000.f);
+                break;
+            case EmitterShape::Ring:
+                shapeParamsChanged |= ImGuiPropertyGrid::DragFloat("Outer Radius", &radius, 0.05f, 0.f, 1000.f);
+                shapeParamsChanged |= ImGuiPropertyGrid::DragFloat("Inner Radius", &innerRadius, 0.05f, 0.f, 1000.f);
+                break;
+            default: break; // Point has no params
+        }
+
+        Vec3 offset = ps->emission_offset();
+        ImGuiPropertyGrid::Label("Offset");
+        bool offsetChanged = ImGui::DragFloat3("##psoffset", &offset.x, 0.02f);
+
+        Vec3 dir = ps->emission_direction();
+        ImGuiPropertyGrid::Label("Direction");
+        bool dirChanged = ImGui::DragFloat3("##psdir", &dir.x, 0.01f, -1.f, 1.f);
+
+        float spread = ps->spread_angle_deg();
+        bool spreadChanged = ImGuiPropertyGrid::DragFloat("Spread (deg)", &spread, 0.5f, 0.f, 180.f);
+        ImGuiPropertyGrid::End();
+
+        if (shapeChanged || shapeParamsChanged)
+        {
+            switch ((EmitterShape)shape)
+            {
+                case EmitterShape::Point: ps->setShapePoint(); break;
+                case EmitterShape::Sphere: ps->setShapeSphere(radius); break;
+                case EmitterShape::Box: ps->setShapeBox(boxSize); break;
+                case EmitterShape::Cone: ps->setShapeCone(coneAngle, radius); break;
+                case EmitterShape::Circle: ps->setShapeCircle(radius); break;
+                case EmitterShape::Ring: ps->setShapeRing(radius, innerRadius); break;
+            }
+        }
+        if (offsetChanged) ps->setEmissionOffset(offset);
+        if (dirChanged) ps->setEmissionDirection(dir);
+        if (spreadChanged) ps->setSpreadAngle(spread);
+    }
+
+    if (ImGuiPropertyGrid::Section("Particle"))
+    {
+        ImGuiPropertyGrid::Begin("ps_particle_grid");
+
+        float lifeMin = ps->lifetime_min(), lifeMax = ps->lifetime_max();
+        bool lifeChanged = ImGuiPropertyGrid::DragFloat("Lifetime Min", &lifeMin, 0.02f, 0.01f, 600.f);
+        lifeChanged |= ImGuiPropertyGrid::DragFloat("Lifetime Max", &lifeMax, 0.02f, 0.01f, 600.f);
+        if (lifeChanged) ps->setLifetime(lifeMin, std::max(lifeMin, lifeMax));
+
+        float speedMin = ps->speed_min(), speedMax = ps->speed_max();
+        bool speedChanged = ImGuiPropertyGrid::DragFloat("Speed Min", &speedMin, 0.05f, 0.f, 1000.f);
+        speedChanged |= ImGuiPropertyGrid::DragFloat("Speed Max", &speedMax, 0.05f, 0.f, 1000.f);
+        if (speedChanged) ps->setSpeed(speedMin, std::max(speedMin, speedMax));
+
+        Vec2 sizeStart = ps->size_start(), sizeEnd = ps->size_end();
+        ImGuiPropertyGrid::Label("Size Start");
+        bool sizeChanged = ImGui::DragFloat2("##pssizestart", &sizeStart.x, 0.01f, 0.f, 1000.f);
+        ImGuiPropertyGrid::Label("Size End");
+        sizeChanged |= ImGui::DragFloat2("##pssizeend", &sizeEnd.x, 0.01f, 0.f, 1000.f);
+        if (sizeChanged) ps->setSize(sizeStart, sizeEnd);
+
+        Vec4 colorStart = ps->color_start(), colorEnd = ps->color_end();
+        ImGuiPropertyGrid::Label("Color Start");
+        bool colorChanged = ImGui::ColorEdit4("##pscolorstart", &colorStart.x);
+        ImGuiPropertyGrid::Label("Color End");
+        colorChanged |= ImGui::ColorEdit4("##pscolorend", &colorEnd.x);
+        if (colorChanged) ps->setColor(colorStart, colorEnd);
+
+        float rotMin = ps->rot_speed_min(), rotMax = ps->rot_speed_max();
+        bool rotChanged = ImGuiPropertyGrid::DragFloat("Rotation Speed Min", &rotMin, 1.f, -3600.f, 3600.f);
+        rotChanged |= ImGuiPropertyGrid::DragFloat("Rotation Speed Max", &rotMax, 1.f, -3600.f, 3600.f);
+        if (rotChanged) ps->setRotationSpeed(rotMin, rotMax);
+
+        ImGuiPropertyGrid::End();
+    }
+
+    if (ImGuiPropertyGrid::Section("Physics"))
+    {
+        ImGuiPropertyGrid::Begin("ps_physics_grid");
+
+        Vec3 gravity = ps->gravity();
+        ImGuiPropertyGrid::Label("Gravity");
+        if (ImGui::DragFloat3("##psgravity", &gravity.x, 0.1f)) ps->setGravity(gravity);
+
+        float drag = ps->drag();
+        if (ImGuiPropertyGrid::DragFloat("Drag", &drag, 0.01f, 0.f, 1.f)) ps->setDrag(drag);
+
+        float duration = ps->duration();
+        if (ImGuiPropertyGrid::DragFloat("Duration (-1 = infinite)", &duration, 0.1f, -1.f, 3600.f))
+            ps->setDuration(duration);
+
+        bool loop = ps->loop();
+        if (ImGuiPropertyGrid::Checkbox("Loop", &loop)) ps->setLoop(loop);
+
+        ImGuiPropertyGrid::End();
+    }
+
+    if (ImGuiPropertyGrid::Section("Atlas (Flipbook)", false))
+    {
+        // reset-on-selection-change buffers, same pattern as
+        // DrawTerrainCreator's lastTerrain/heightmap statics above
+        static ParticleSystemNode* lastAtlasPs = nullptr;
+        static int atlasCols = 1, atlasRows = 1;
+        if (ps != lastAtlasPs)
+        {
+            lastAtlasPs = ps;
+            atlasCols = ps->use_atlas() ? ps->atlas_cols() : 1;
+            atlasRows = ps->use_atlas() ? ps->atlas_rows() : 1;
+        }
+        ImGuiPropertyGrid::Begin("ps_atlas_grid");
+        ImGuiPropertyGrid::DragInt("Columns", &atlasCols, 1.f, 1, 64);
+        ImGuiPropertyGrid::DragInt("Rows", &atlasRows, 1.f, 1, 64);
+        ImGuiPropertyGrid::End();
+        if (ImGui::Button("Apply Grid")) ps->setAtlasGrid(atlasCols, atlasRows);
+        ImGui::SameLine();
+        if (!ps->use_atlas()) ImGui::BeginDisabled();
+        if (ImGui::Button("Clear Atlas")) ps->clearAtlas();
+        if (!ps->use_atlas()) ImGui::EndDisabled();
+    }
+}
+
 // MD2/MD3 carry no clip metadata of their own (Quake's convention is an
 // external .cfg this engine doesn't parse — see MorphClip's own doc
 // comment) — clips are entirely hand-authored here, frame ranges read off
@@ -1250,6 +1476,9 @@ void InspectorPanel::OnImGui()
 
     if (WayPointNode* wp = selNode->as<WayPointNode>())
         DrawWayPoint(wp);
+
+    if (ParticleSystemNode* ps = selNode->as<ParticleSystemNode>())
+        DrawParticleSystem(ps);
 
     if (MeshInstance* mesh = selNode->as<MeshInstance>())
     {

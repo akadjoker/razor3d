@@ -417,6 +417,35 @@ explicit `"terrain"` type branch or it would've silently saved as an empty
 hit for LensFlare/Billboard/Behavior, worth checking for any future
 `MeshInstance` subclass with its own `NodeType`.
 
+`ParticleSystemNode` basic editor integration (the highest-value gap noted
+below — used by all 3 test games) is done: Hierarchy > Special Nodes >
+Particle System spawns a pre-configured small fire/glow burst (unlike
+Grass/Terrain, no external asset pick is required to see something — the
+node's own ctor defaults already simulate/render). Inspector's
+`DrawParticleSystem` covers texture/blend, Play/Pause/Stop, Emission
+(mode combo + per-mode params), Shape (combo + per-shape params +
+offset/direction/spread), Particle (lifetime/speed/size/color over
+life/rotation speed), Physics (gravity/drag/duration/loop), and an Atlas
+(flipbook) grid columns/rows Apply/Clear pair. `SceneSerializer` gained a
+`"particle_system"` save/load branch covering all of the above (a new
+`ReadVec2()` helper joins `ReadVec3`/`ReadVec4` for size_start/size_end).
+`ParticleSystemNode` itself gained a block of `const`-returning getters
+(no new mutation paths — every edit still goes through the existing
+fluent `setXxx()` chain) plus `m_atlasCols`/`m_atlasRows` fields (needed
+because `m_atlasFrames` alone can't be split back into a grid shape for
+round-tripping). Deliberately NOT covered (explicitly the bigger, separate
+"Full Particle editor tied to Prefabs" item below): the generic
+`ParticleAffector` list (Vortex/Attractor/Turbulence/ColorOverLifetime/
+SizeOverLifetime) — none of the 3 test games use anything beyond plain
+gravity/drag, which are their own base fields, not affector-list entries.
+`max_particles` is construction-only (fixed-size `m_particles` array, like
+Grass's blade type) — shown read-only, no in-place resize. Click-to-pick
+and the selected-highlight both use a locator sphere (`RaySphereT`/
+`draw_wire_box` at `get_global_position()`), same convention as
+`GrassSystemNode` — a `ParticleSystemNode` has no mesh AABB of its own
+since billboards are baked at simulate time, not tied to a fixed
+footprint.
+
 Not started yet, per the user's own longer wishlist (roughly Phase B
 onward, not yet re-confirmed in this priority order — ask before assuming
 sequencing):
@@ -442,8 +471,10 @@ sequencing):
    particle emitter (or similar) needs to be authorable as a prefab
    without living in the scene tree itself.
 6. Full Particle system editor (tied to Prefabs per the user's own
-   framing — author/preview/save a particle behavior as a reusable asset,
-   not just place a `ParticleSystemNode` with hardcoded fields).
+   framing — author/preview/save a particle behavior as a reusable asset;
+   the generic `ParticleAffector` list (Vortex/Attractor/Turbulence/
+   ColorOverLifetime/SizeOverLifetime) also still belongs here, not in the
+   basic `DrawParticleSystem` section that now exists).
 7. `AssetsPanel` thumbnails (currently icon-only; Lumos's
    `Editor/Source/ResourcePanel.h/.cpp` has a thumbnail-cache reference if
    picked back up).
@@ -460,8 +491,9 @@ sequencing):
 There's also a running cross-check against the 3 hand-coded games in
 `games/` (`zekeonyoursix`, `hoverjet`, `urbantactics`) — the user's stated
 long-term goal is editor parity with what they already build in code. As
-of 2026-07-25: all three use `ParticleSystemNode` (zero editor support —
-highest-value gap), 2 of 3 use `RibbonTrailNode`, `TreeSystemNode` and
+of 2026-07-25: all three use `ParticleSystemNode` (now basic-editor-
+covered, see above — the remaining gap is the Prefab-tied full editor,
+item 6), 2 of 3 use `RibbonTrailNode`, `TreeSystemNode` and
 `DecalSystemNode` each appear in one. Re-grep `games/*/src/*.{cpp,hpp}`
 for node class names before trusting this table stays current.
 

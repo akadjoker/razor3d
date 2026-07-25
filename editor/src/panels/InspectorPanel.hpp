@@ -20,6 +20,7 @@ private:
     void DrawTransform(class Node3D* node);
     void DrawPrimitiveCreator(class MeshInstance* mesh);
     void DrawTerrainCreator(class TerrainNode* terrain);
+    void DrawParticleSystem(class ParticleSystemNode* ps);
     void DrawMesh(class MeshInstance* mesh);
     void DrawMaterial(class MeshInstance* mesh);
     void DrawMeshFlags(class MeshInstance* mesh);

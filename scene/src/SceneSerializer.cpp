@@ -21,6 +21,7 @@
 #include <scene/MorphMeshInstance.hpp>
 #include <scene/MorphAnimation.hpp>
 #include <scene/TerrainNode.hpp>
+#include <scene/ParticleSystemNode.hpp>
 #include <scene/FreeFlyBehavior.hpp>
 #include <scene/OrbitBehavior.hpp>
 #include <scene/FollowBehavior.hpp>
@@ -436,6 +437,75 @@ void SaveNode(Node* node, json& out, Camera3D* activeCamera)
         }
         out["clumps"] = clumps;
     }
+    else if (node->get_type() == NT_PARTICLESYSTEM)
+    {
+        ParticleSystemNode* ps = static_cast<ParticleSystemNode*>(node);
+        out["type"] = "particle_system";
+        out["max_particles"] = ps->max_particles(); // creation-only, see the node's own comment
+        out["blend"] = ps->blend == ParticleBlendMode::Additive ? "additive"
+                       : ps->blend == ParticleBlendMode::Multiply ? "multiply"
+                       : ps->blend == ParticleBlendMode::Screen   ? "screen"
+                                                                   : "alpha";
+        if (ps->texture)
+        {
+            std::string n = assets::AssetManager::instance().nameForTexture(ps->texture);
+            if (!n.empty()) out["texture"] = n;
+        }
+
+        out["emission_mode"] = ps->emission_mode() == EmissionMode::Burst      ? "burst"
+                                : ps->emission_mode() == EmissionMode::OneShot ? "one_shot"
+                                : ps->emission_mode() == EmissionMode::Pulse   ? "pulse"
+                                                                                : "continuous";
+        out["emission_rate"] = ps->emission_rate();
+        out["burst_count"] = ps->burst_count();
+        out["burst_interval"] = ps->burst_interval();
+        out["one_shot_count"] = ps->one_shot_count();
+        out["pulse_rate"] = ps->pulse_rate();
+        out["particles_per_pulse"] = ps->particles_per_pulse();
+
+        out["emitter_shape"] = ps->emitter_shape() == EmitterShape::Sphere  ? "sphere"
+                                : ps->emitter_shape() == EmitterShape::Box  ? "box"
+                                : ps->emitter_shape() == EmitterShape::Cone ? "cone"
+                                : ps->emitter_shape() == EmitterShape::Circle ? "circle"
+                                : ps->emitter_shape() == EmitterShape::Ring   ? "ring"
+                                                                               : "point";
+        out["shape_radius"] = ps->shape_radius();
+        out["shape_inner_radius"] = ps->shape_inner_radius();
+        out["shape_cone_angle_deg"] = ps->shape_cone_angle_deg();
+        Vec3 boxSize = ps->shape_box_size();
+        out["shape_box_size"] = {boxSize.x, boxSize.y, boxSize.z};
+
+        Vec3 offset = ps->emission_offset();
+        out["emission_offset"] = {offset.x, offset.y, offset.z};
+        Vec3 dir = ps->emission_direction();
+        out["emission_direction"] = {dir.x, dir.y, dir.z};
+        out["spread_angle_deg"] = ps->spread_angle_deg();
+
+        out["lifetime_min"] = ps->lifetime_min();
+        out["lifetime_max"] = ps->lifetime_max();
+        out["speed_min"] = ps->speed_min();
+        out["speed_max"] = ps->speed_max();
+        Vec2 sizeStart = ps->size_start(), sizeEnd = ps->size_end();
+        out["size_start"] = {sizeStart.x, sizeStart.y};
+        out["size_end"] = {sizeEnd.x, sizeEnd.y};
+        Vec4 colorStart = ps->color_start(), colorEnd = ps->color_end();
+        out["color_start"] = {colorStart.x, colorStart.y, colorStart.z, colorStart.w};
+        out["color_end"] = {colorEnd.x, colorEnd.y, colorEnd.z, colorEnd.w};
+        out["rot_speed_min"] = ps->rot_speed_min();
+        out["rot_speed_max"] = ps->rot_speed_max();
+
+        Vec3 gravity = ps->gravity();
+        out["gravity"] = {gravity.x, gravity.y, gravity.z};
+        out["drag"] = ps->drag();
+        out["duration"] = ps->duration();
+        out["loop"] = ps->loop();
+
+        if (ps->use_atlas())
+        {
+            out["atlas_cols"] = ps->atlas_cols();
+            out["atlas_rows"] = ps->atlas_rows();
+        }
+    }
     else if (node->get_type() == NT_WAYPOINT)
     {
         WayPointNode* wp = static_cast<WayPointNode*>(node);
@@ -469,6 +539,12 @@ void SaveNode(Node* node, json& out, Camera3D* activeCamera)
         SaveNode(child, childJson, activeCamera);
         if (!childJson.empty()) out["children"].push_back(childJson);
     }
+}
+
+Vec2 ReadVec2(const json& j, const char* key, const Vec2& def)
+{
+    if (!j.contains(key) || !j[key].is_array() || j[key].size() != 2) return def;
+    return Vec2(j[key][0].get<float>(), j[key][1].get<float>());
 }
 
 Vec3 ReadVec3(const json& j, const char* key, const Vec3& def)
@@ -814,6 +890,69 @@ Node* LoadNode(const json& j, Node* parent, Scene& scene)
             grass->build();
         }
         node = grass;
+    }
+    else if (type == "particle_system")
+    {
+        int maxParticles = j.value("max_particles", 1000);
+        ParticleSystemNode* ps = parent->create_child<ParticleSystemNode>(name, maxParticles);
+
+        std::string blendStr = j.value("blend", std::string("additive"));
+        ps->blend = blendStr == "alpha"      ? ParticleBlendMode::Alpha
+                    : blendStr == "multiply" ? ParticleBlendMode::Multiply
+                    : blendStr == "screen"   ? ParticleBlendMode::Screen
+                                              : ParticleBlendMode::Additive;
+        if (j.contains("texture"))
+            ps->texture = assets::AssetManager::instance().getTexture(j["texture"].get<std::string>().c_str());
+
+        std::string emissionStr = j.value("emission_mode", std::string("continuous"));
+        if (emissionStr == "burst")
+            ps->setBurst(j.value("burst_count", 10), j.value("burst_interval", 1.f));
+        else if (emissionStr == "one_shot")
+            ps->setOneShot(j.value("one_shot_count", 10));
+        else if (emissionStr == "pulse")
+            ps->setPulse(j.value("pulse_rate", 1.f), j.value("particles_per_pulse", 5));
+        else
+            ps->setContinuous(j.value("emission_rate", 10.f));
+
+        std::string shapeStr = j.value("emitter_shape", std::string("point"));
+        if (shapeStr == "sphere") ps->setShapeSphere(j.value("shape_radius", 1.f));
+        else if (shapeStr == "box") ps->setShapeBox(ReadVec3(j, "shape_box_size", Vec3(1.f, 1.f, 1.f)));
+        else if (shapeStr == "cone")
+            ps->setShapeCone(j.value("shape_cone_angle_deg", 45.f), j.value("shape_radius", 0.f));
+        else if (shapeStr == "circle") ps->setShapeCircle(j.value("shape_radius", 1.f));
+        else if (shapeStr == "ring")
+            ps->setShapeRing(j.value("shape_radius", 1.f), j.value("shape_inner_radius", 0.5f));
+        else ps->setShapePoint();
+
+        ps->setEmissionOffset(ReadVec3(j, "emission_offset", Vec3(0.f, 0.f, 0.f)));
+        ps->setEmissionDirection(ReadVec3(j, "emission_direction", Vec3(0.f, 1.f, 0.f)));
+        ps->setSpreadAngle(j.value("spread_angle_deg", 0.f));
+
+        ps->setLifetime(j.value("lifetime_min", 1.f), j.value("lifetime_max", 3.f));
+        ps->setSpeed(j.value("speed_min", 1.f), j.value("speed_max", 5.f));
+        ps->setSize(ReadVec2(j, "size_start", Vec2(0.5f, 0.5f)), ReadVec2(j, "size_end", Vec2(0.1f, 0.1f)));
+        ps->setColor(ReadVec4(j, "color_start", Vec4(1.f, 1.f, 1.f, 1.f)),
+                     ReadVec4(j, "color_end", Vec4(1.f, 1.f, 1.f, 0.f)));
+        ps->setRotationSpeed(j.value("rot_speed_min", 0.f), j.value("rot_speed_max", 0.f));
+
+        ps->setGravity(ReadVec3(j, "gravity", Vec3(0.f, 0.f, 0.f)));
+        ps->setDrag(j.value("drag", 0.f));
+        ps->setDuration(j.value("duration", -1.f));
+        ps->setLoop(j.value("loop", true));
+
+        if (j.contains("atlas_cols") && j.contains("atlas_rows"))
+            ps->setAtlasGrid(j.value("atlas_cols", 1), j.value("atlas_rows", 1));
+
+        // _ready()->play() hasn't run yet at this point — Scene::update()
+        // is what calls propagate_ready() on the whole tree, and that
+        // only happens on the next frame, well after LoadNode has already
+        // applied every field above AND the generic position/euler/scale
+        // block further down runs. So play()'s one-shot-burst-on-first-
+        // play check (see ParticleSystemNode::play()) already sees the
+        // correct saved mode and the correct final transform — no need to
+        // force a replay here (and doing it here would be wrong: it'd
+        // fire a OneShot burst before the node's real position is set).
+        node = ps;
     }
     else if (type == "waypoint")
     {

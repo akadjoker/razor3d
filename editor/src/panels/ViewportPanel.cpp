@@ -14,6 +14,7 @@
 #include <scene/OceanNode.hpp>
 #include <scene/MirrorNode.hpp>
 #include <scene/WayPointNode.hpp>
+#include <scene/ParticleSystemNode.hpp>
 #include <cmath>
 #include <algorithm>
 #include <cfloat>
@@ -151,6 +152,21 @@ void PickNodeRec(Node* node, const Vec3& origin, const Vec3& dir, float& bestT, 
         if (g->visible)
         {
             float t = RaySphereT(origin, dir, g->get_global_position(), 0.4f);
+            if (t >= 0.f && t < bestT)
+            {
+                bestT = t;
+                bestNode = node;
+            }
+        }
+    }
+    else if (ParticleSystemNode* ps = node->as<ParticleSystemNode>())
+    {
+        // no mesh AABB of its own (billboards are baked at simulate time,
+        // not tied to a fixed footprint) — same locator-sphere convention
+        // as GrassSystemNode above
+        if (ps->visible)
+        {
+            float t = RaySphereT(origin, dir, ps->get_global_position(), 0.35f);
             if (t >= 0.f && t < bestT)
             {
                 bestT = t;
@@ -688,6 +704,11 @@ void ViewportPanel::OnImGui()
             {
                 m_editor->renderer().draw_wire_box(proj * view, gs->get_global_position(), Vec3(0.4f, 0.4f, 0.4f),
                                                    80, 220, 100);
+            }
+            else if (ParticleSystemNode* psForBounds = selNodeForBounds->as<ParticleSystemNode>())
+            {
+                m_editor->renderer().draw_wire_box(proj * view, psForBounds->get_global_position(),
+                                                   Vec3(0.35f, 0.35f, 0.35f), 255, 160, 60);
             }
             else if (WayPointNode* wpForBounds = selNodeForBounds->as<WayPointNode>())
             {

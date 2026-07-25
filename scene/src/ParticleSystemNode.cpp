@@ -100,6 +100,8 @@ ParticleSystemNode* ParticleSystemNode::setAtlasGrid(int cols, int rows)
     for (int r = 0; r < rows; ++r)
         for (int c = 0; c < cols; ++c)
             m_atlasFrames.push_back(Vec4(c * cw, r * ch, cw, ch));
+    m_atlasCols = cols;
+    m_atlasRows = rows;
     m_useAtlas = true;
     return this;
 }

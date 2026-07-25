@@ -340,6 +340,44 @@ public:
     }
     void clearAffectors();
 
+    // ── introspection (Inspector editing + SceneSerializer persistence)
+    // — angles come back out in degrees to match the setShapeCone()/
+    // setSpreadAngle() setters above, even though they're stored as
+    // radians internally ──
+    int max_particles() const { return m_maxParticles; } // fixed at construction, see ctor
+    EmissionMode emission_mode() const { return m_emissionMode; }
+    float emission_rate() const { return m_emissionRate; }
+    int burst_count() const { return m_burstCount; }
+    float burst_interval() const { return m_burstInterval; }
+    int one_shot_count() const { return m_oneShotCount; }
+    float pulse_rate() const { return m_pulseRate; }
+    int particles_per_pulse() const { return m_particlesPerPulse; }
+    EmitterShape emitter_shape() const { return m_emitterShape; }
+    float shape_radius() const { return m_radius; }
+    float shape_inner_radius() const { return m_innerRadius; }
+    float shape_cone_angle_deg() const { return m_coneAngle * (180.f / 3.14159265f); }
+    const Vec3& shape_box_size() const { return m_boxSize; }
+    const Vec3& emission_offset() const { return m_emissionOffset; }
+    const Vec3& emission_direction() const { return m_emissionDirection; }
+    float spread_angle_deg() const { return m_spreadAngle * (180.f / 3.14159265f); }
+    float lifetime_min() const { return m_lifetimeMin; }
+    float lifetime_max() const { return m_lifetimeMax; }
+    float speed_min() const { return m_speedMin; }
+    float speed_max() const { return m_speedMax; }
+    const Vec2& size_start() const { return m_sizeStart; }
+    const Vec2& size_end() const { return m_sizeEnd; }
+    const Vec4& color_start() const { return m_colorStart; }
+    const Vec4& color_end() const { return m_colorEnd; }
+    float rot_speed_min() const { return m_rotSpeedMin; }
+    float rot_speed_max() const { return m_rotSpeedMax; }
+    const Vec3& gravity() const { return m_gravity; }
+    float drag() const { return m_drag; }
+    float duration() const { return m_duration; }
+    bool loop() const { return m_loop; }
+    bool use_atlas() const { return m_useAtlas; }
+    int atlas_cols() const { return m_atlasCols; }
+    int atlas_rows() const { return m_atlasRows; }
+
 protected:
     void _ready() override { play(); }
     void _update(float dt) override { simulate(dt); }
@@ -374,6 +412,7 @@ private:
     float m_pulseRate = 1;
     int m_particlesPerPulse = 5;
     std::vector<Vec4> m_atlasFrames;
+    int m_atlasCols = 1, m_atlasRows = 1; // remembered purely so cols/rows round-trip through the Inspector/SceneSerializer; m_atlasFrames alone can't be split back into a grid shape
     bool m_useAtlas = false;
     int m_currentFrame = 0;
     float m_radius = 1, m_innerRadius = 0.5f, m_coneAngle = 0.785f;

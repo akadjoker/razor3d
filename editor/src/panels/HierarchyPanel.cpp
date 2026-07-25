@@ -18,6 +18,7 @@
 #include <scene/GrassSystemNode.hpp>
 #include <scene/WayPointNode.hpp>
 #include <scene/TerrainNode.hpp>
+#include <scene/ParticleSystemNode.hpp>
 
 // Node is constructed unattached (not via Node::create_child, which attaches
 // immediately) so Do()/Undo() can toggle attachment the same way
@@ -185,6 +186,13 @@ void HierarchyPanel::DrawCreateMenu(Node* parent)
         }
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Blank — pick a heightmap image and dimensions in the Inspector");
+        if (ImGui::MenuItem("Particle System"))
+        {
+            m_pendingCreateParent = parent;
+            m_pendingCreatePrimitive = -15;
+        }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Spawns with a small default fire/glow setup — tweak it in the Inspector");
         ImGui::EndMenu();
     }
 
@@ -253,6 +261,7 @@ static const char* NodeIcon(Node* node, bool hasChildren, bool open)
         case NT_MIRROR: return ICON_MDI_REFLECT_HORIZONTAL;
         case NT_GRASSSYSTEM: return ICON_MDI_SPROUT;
         case NT_TERRAIN: return ICON_MDI_TERRAIN;
+        case NT_PARTICLESYSTEM: return ICON_MDI_FIREWORK;
         case NT_WAYPOINT: return ICON_MDI_MAP_MARKER_PATH;
         case NT_BEHAVIOR:
         case NT_BEHAVIOR_FREEFLY:
@@ -577,6 +586,24 @@ void HierarchyPanel::OnImGui()
             TerrainNode* terrain = new TerrainNode("Terrain");
             terrain->set_position(cursor.x, cursor.y, cursor.z);
             node = terrain;
+        }
+        else if (primitive == -15)
+        {
+            // unlike Grass/Terrain, no external asset pick is required to
+            // see something — the node's own ctor defaults (continuous
+            // point emitter, additive white quad) already simulate/render
+            // out of the box, so it spawns pre-configured as a small
+            // fire/glow burst instead of blank
+            ParticleSystemNode* ps = new ParticleSystemNode("Particles", 200);
+            ps->set_position(cursor.x, cursor.y, cursor.z);
+            ps->blend = ParticleBlendMode::Additive;
+            ps->setContinuous(20.f)
+                ->setShapeSphere(0.2f)
+                ->setSpeed(0.5f, 1.5f)
+                ->setLifetime(0.6f, 1.2f)
+                ->setSize(Vec2(0.4f, 0.4f), Vec2(0.05f, 0.05f))
+                ->setColor(Vec4(1.f, 0.8f, 0.3f, 1.f), Vec4(1.f, 0.2f, 0.05f, 0.f));
+            node = ps;
         }
         else
         {
