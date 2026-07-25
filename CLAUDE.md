@@ -1,0 +1,479 @@
+# razor3d
+
+Engine (`core/` submodule + `scene/`) split off coregl this session, plus a
+new Dear ImGui editor (`editor/`) built on top of it.
+
+## Conventions
+
+- **No smart pointers.** Raw pointers + explicit `delete`, out-params
+  instead of `std::pair`/`std::tuple`. Same rule as coregl.
+- **No `Co-Authored-By: Claude`** in commit messages — user doesn't want
+  Claude listed as a GitHub contributor.
+- All demo/game/editor binaries build into a single `<repo root>/bin`
+  (`CMAKE_RUNTIME_OUTPUT_DIRECTORY`), not scattered `build/` subdirs.
+- Comments stay minimal: only non-obvious WHY. Never reference where code
+  was adapted from (e.g. other engines) or prior conversation/planning
+  decisions inside code comments — that belongs in commit messages, not
+  the source.
+- `core/` is a separate git submodule (glcore repo) — treat edits there as
+  touching a different repository. `editor/` code that needs SDL should go
+  through `editor/src/Device.hpp`, not add an SDL dependency to `coregl`.
+
+## editor/ — architecture
+
+Dear ImGui (**docking branch** — vendored from the full Lumos engine repo,
+NOT master/mainline, which has no docking) + ImGuizmo + Material Design
+Icons, all under `editor/vendor/`. `editor/vendor/widgets/` is the user's
+own pre-built ImGui widget addons (ImGuiConsole, ImGuiPropertyGrid,
+ImGuiFileDialog, etc.), reused as-is. `editor` builds at **C++17** (only
+target in the repo that does — `ImGuiFileDialog`/`std::filesystem` need it),
+set via `set_target_properties(... CXX_STANDARD 17)` in its own
+CMakeLists.txt; the rest of the repo stays C++11.
+
+- `main.cpp` — setup/teardown ONLY (`Device` init, ImGui init, construct
+  `Editor`, run, shutdown, persist window geometry). No frame-loop logic.
+- `Device.hpp/.cpp` — SDL2 window + GL 4.3 core context + coregl
+  init/shutdown, editor-only (mirrors `demos/demo_app.hpp`'s `DemoApp` but
+  without GIF recording / the `Input::` static system). Not shared with
+  demos/games on purpose.
+- `Editor.hpp/.cpp` — owns `Scene`, `SceneRenderer`, `CommandStack`,
+  `Project*` (null = no project open, falls back to a hardcoded demo
+  scene), `ProjectSettings` (sky/shadow/post-process, project-wide),
+  selection, the panel vector. `RunFrame()` stays thin: NewFrame →
+  dockspace → each panel's `OnImGui()` → Render. No panel-specific ImGui
+  calls in `Editor.cpp` itself. Scene switching/project open-close all
+  goes through `Editor::SwitchScene`/`OpenProjectAt`/`CreatePendingProject`
+  — see `Project.hpp` below.
+- `EditorPanel.hpp` — abstract base every panel subclasses.
+- `Command.hpp` — `EditorCommand`/`CommandStack` (Do/Undo/Redo), built in
+  from the start rather than retrofitted. Each command struct lives next to
+  the panel that raises it (e.g. `TransformCommand` in `ViewportPanel.cpp`,
+  `DeleteNodeCommand`/`ReparentNodeCommand`/`CreateNodeCommand`/
+  `MoveSiblingCommand` in `HierarchyPanel.cpp`), not centralized. Not
+  everything is undoable — lighter-weight edits (camera lens fields, light
+  fields, cast_shadow/visible/active toggles, texture picks) mutate
+  directly, matching the existing "selection is not undoable" precedent.
+- `Project.hpp/.cpp` — a project = root folder + ordered scene list +
+  active scene index + imported asset manifest + `ProjectSettings`,
+  persisted as `<root>/project.json`. `AddScene`/`AddAsset` mint unique
+  names/paths. `assets_dir()` (default `"assets"`) is where imports get
+  copied to.
+- `scene/include/scene/SceneSerializer.hpp` (+ `scene/src/SceneSerializer.cpp`,
+  engine-level — **not** in `editor/`, so any future non-editor tool/game
+  can save/load a scene too) — JSON save/load for the node tree
+  (`<root>/scenes/<name>.scene.json`), and node creation helpers
+  (`CreatePrimitiveMeshInstance`, `CreateCamera`, `CreatePointLight`/
+  `CreateSpotLight`, `CreateAssetMeshInstance`, `CloneNode`). Covers
+  `Node3D` (empty transform, incl. primitives with full segment/ring/slice
+  params + Heightfield), `MeshInstance` (primitive or imported-asset mesh +
+  material, any `MaterialKind`), `Camera3D`, `PointLight`/`SpotLight`,
+  `LensFlareNode`, `BillboardNode`, `WaterNode`/`OceanNode`/`MirrorNode`,
+  and `Behavior` + its 7 concrete subclasses (`SaveBehaviorNode`, mutually
+  recursive with `SaveNode` since `Behavior` isn't a `Node3D`) — NOT
+  terrain/ribbon trails/particles/grass/trees/BSP yet (no panel creates or
+  edits those). Every new creatable node type needs BOTH a `SaveNode` and
+  `LoadNode` branch or it silently reverts to a generic empty `Node3D` on
+  reload (or, for non-`Node3D` types, gets silently dropped) — this exact
+  bug has been hit and fixed for LensFlare, Billboard, and Behavior; check
+  both when adding a type. `CloneNode` duplicates via the same JSON
+  round-trip rather than a separate per-type copy path. Depends on
+  `vendor/nlohmann` (root-level, `PRIVATE` include on the `scene` target)
+  — the only place in `scene/` with a JSON dependency.
+- `AssetImporter.hpp/.cpp` — dispatches an import file to the right
+  `AssetManager` loader by extension (`.h3d/.3ds/.obj/.ms3d/.b3d` for
+  meshes, anything stb-decodable for textures), and registers a `Project`'s
+  whole asset manifest into `AssetManager` on project open
+  (`LoadProjectAssets`), before any scene that might reference them loads.
+- `AppSettings.hpp/.cpp` — machine-wide state outside any project: last/
+  recent project paths, last browsed folder (dialogs stop always resetting
+  to cwd), window geometry. Persisted at `~/.razor3d_editor/settings.json`
+  (`%APPDATA%` on Windows) — separate from `Project`'s per-project
+  `project.json`.
+- `panels/` —
+  - `ViewportPanel`: `Scene` into an offscreen FBO via
+    `SceneRenderer::draw_view`, own orbit/pan/fly camera (+ a top-down
+    orthographic 2D mode) + ImGuizmo overlay (translate/rotate/scale, snap
+    toggle), click-to-pick (ray vs. world-space `MeshInstance` AABBs),
+    selection wire-box, selected camera's frustum wireframe, optional XZ
+    grid, FPS overlay. Owns a `Camera3D m_shadowCamera` never added to the
+    scene tree, purely to drive `draw_shadow_views()` each frame (see
+    gotcha below).
+  - `GamePanel`: read-only preview through `Scene::get_active_camera()` —
+    same `draw_view()` approach, no fly camera/gizmo/picking. Aspect preset
+    + fit mode (Stretch/Letterbox/Crop, via `scene/ViewportFit.hpp`) toolbar.
+    No Play/Pause/scene-logic execution yet.
+  - `HierarchyPanel`: tree + right-click Create (primitives/camera/lights/
+    imported-asset meshes)/Duplicate/Delete/Move Up/Move Down, drag-drop
+    reparent (hold Shift while dropping to become a *sibling* of the
+    target instead of its child), all undoable.
+  - `InspectorPanel`: name/tag/visible/active (every node), transform
+    (`Node3D`), camera lens + "Set as Active Camera" (`Camera3D`), light
+    color/intensity/range/angles/shadows (`LightNode`), material + texture
+    pickers + multi-material slot selector + Kind switcher
+    (Basic/Reflective/PBR — swaps the actual `Material` subclass, carrying
+    over the shared base fields; see `SwitchMaterialKind()` in
+    `InspectorPanel.cpp`), Surfaces list for multi-material meshes (select
+    a surface to edit its own material slot, highlights its bounds in the
+    Viewport), a blank `MeshInstance` gets `DrawPrimitiveCreator` instead
+    (shape combo incl. Heightfield + full segment/ring/slice/heightmap
+    params, "Create" button disables itself once built) (`MeshInstance`);
+    `DrawLensFlare` (enabled, sun color); `DrawBillboard` (texture, size,
+    color, view mode, blend, depth test); `DrawWater` (also handles
+    `OceanNode`, dispatched on exact node type since Ocean is-a Water);
+    `DrawMirror` (size, tint, reflectivity); `DrawBehaviors` (lists
+    attached `Behavior` children + "Add Behavior" combo, no Remove button
+    — use the Hierarchy's own Delete instead, since Behaviors appear there
+    as normal child nodes; the combo itself is filtered by host type —
+    `FreeFlyBehavior`/`OrbitBehavior`/`MayaBehavior`/`CharacterBehavior`
+    write position/look-at/mouse-look straight onto the target, so they
+    only show up when the selected node is a `Camera3D`; `RotatorBehavior`/
+    `OscillateBehavior`/`FollowBehavior` are generic and always show — a
+    future Behavior subclass needs to be slotted into one of these two
+    buckets in `DrawBehaviors`, not just added to a flat list).
+  - `AssetsPanel`: real folder tree mirroring `Project::assets()` grouped
+    by path prefix (breadcrumbs, `m_currentFolder` state), List/Grid/
+    Details view modes, drag-and-drop source (`kAssetDragDropType` in
+    `EditorPanel.hpp`), right-click "Save as .h3d" context menu on non-h3d
+    mesh assets.
+  - `ConsolePanel`: piped from `gl::Log::SetCallback`.
+  - `SettingsPanel`: sky/shadows/post-process, collapsible sections, edits
+    `Editor::scene_settings()` (backed by `Project::settings()` — project-
+    wide, not per scene) live, docked under Inspector.
+- Every panel's own ImGui state (bools, edit buffers, drag state) lives in
+  named member variables in that panel's header, one-line comment each —
+  never a `static` local inside a draw function (a few small exceptions in
+  `InspectorPanel.cpp`/`HierarchyPanel.cpp` for "reset when selection
+  changes" buffers, documented inline where they appear).
+
+## Known gotchas (already hit and fixed once — don't reintroduce)
+
+- `Mat4::Perspective(fovY, ...)` takes **degrees**, not radians (does its
+  own `Pi/360` conversion internally). Converting to radians before calling
+  it silently produces a near-zero FOV that culls all geometry.
+- `gl::FrameBuffer::AttachTexture()` binds the FBO and leaves it bound —
+  always follow with an explicit `gl::Renderer::BindScreen()` when done, or
+  ImGui's own render ends up drawing into the offscreen texture instead of
+  the screen (reads as "window opens all black").
+- `SceneRenderer::RenderView`/`draw_view()` are `public` (moved from
+  `private`) specifically so `ViewportPanel`/`GamePanel` can render with
+  their own camera into their own FBO — this is intentional.
+- `SceneRenderer::draw_shadow_views()` is also `public` for the same
+  reason: `render()` (the screen path) calls it itself from the scene's
+  active camera, but `draw_view()` callers get nothing for free — skipping
+  this call means the shadow map is never regenerated for that view (reads
+  as "shadows exist but never update/match this camera").
+- The SSAO/Bloom/Godrays post-process chain now renders in
+  `ViewportPanel`/`GamePanel` too via `SceneRenderer::draw_view_post()`
+  (extracted from `render()`'s own inline chain into `run_post_chain()`,
+  which composites onto an arbitrary `finalTarget`, not just the screen).
+- `SceneRenderer::update_lights()` is the same idea again, for local
+  point/spot lights: `render()` collects them itself
+  (`collect_lights`/`m_lights`) before its own `draw_view()` call;
+  `set_light_uniforms()` (called from inside `draw_view()`) just uploads
+  whatever `m_lights` currently holds. A `draw_view()` caller that never
+  calls `update_lights()` first gets an empty list forever — every
+  `PointLight`/`SpotLight` in the scene is silently a no-op (no light, no
+  shadow) no matter what's in the tree. Call it once per frame per view,
+  same spot as `draw_shadow_views()`.
+- The same "`render()`'s screen path does it for free, `draw_view()`/
+  `draw_view_post()` callers don't" shape recurs for every secondary
+  effect: `update_lensflares()` (lens flares), and now
+  `capture_water_and_mirrors()` + `draw_scene_effects()` (water/ocean
+  reflection+refraction capture, mirror reflection capture, grass, trees,
+  particles, decals, ribbon trails, billboards — all of it was silently a
+  no-op in `ViewportPanel`/`GamePanel` until these two wrappers were
+  extracted from `render()` and wired into both panels). `capture_water_
+  and_mirrors()` must run BEFORE the view's own `draw_view()`/
+  `draw_view_post()` call (it renders its own extra views into water/
+  mirror FBOs); `draw_scene_effects()` must run AFTER (it draws into
+  whatever target the main view used). Any *new* per-frame collect+draw
+  pair added to `render()` needs the same treatment — a matching public
+  wrapper called from both editor panels — or it'll only ever work in a
+  built game via `render()`, never in the editor.
+- Every node type that can be created from the Hierarchy needs THREE
+  separate hookups to be a first-class citizen in the editor, not just one
+  — easy to do only the first and forget the other two (found as a real
+  gap for LensFlare/Billboard/Water/Ocean/Mirror/`GrassSystemNode`, fixed
+  once for all of them): (1) `SceneSerializer` save/load, (2) an Inspector
+  edit section, (3) `PickNodeRec`/the selection-marker block in
+  `ViewportPanel.cpp` (click-to-select in 3D + a highlight when selected —
+  `MeshInstance` gets its mesh AABB and `Camera3D` its frustum; every other
+  type needs its own pick volume approximating its visual footprint, e.g.
+  `RaySphereT`/`RayQuadT` + `draw_wire_quad`/`draw_wire_box`). Skipping (3)
+  doesn't crash or show up in review of the Inspector code — the type is
+  fully editable, it's just invisible to click and stays invisible after
+  deselecting, findable only via the Hierarchy tree. Same 3-part checklist
+  applies to `NodeIcon()` in `HierarchyPanel.cpp` for a distinct tree icon
+  (cosmetic-only, but the same "silently falls back to generic" trap).
+- `Behavior` nodes are plain `Node` children that show up as normal rows in
+  the Hierarchy tree — selecting one DIRECTLY there (not via its parent)
+  must still show its fields. `DrawOneBehavior()` is called from two
+  places: `DrawBehaviors()` (iterates a selected `Node3D`'s attached
+  Behavior children) AND directly from `InspectorPanel::OnImGui()`'s own
+  dispatch chain (`selNode->as<Behavior>()`) for the direct-select case —
+  missing the second one means clicking a Behavior in the tree shows
+  nothing but name/tag/visible/active, a real gap that existed until
+  caught in review.
+- `MorphMeshInstance : public MeshInstance` deliberately has no own
+  `ClassType`/`NodeType` (its own header comment explains why: it needs to
+  inherit `NT_MESHINSTANCE` so `Scene::collect()`/`SceneRenderer` draw it
+  exactly like any other mesh, no renderer changes needed) — but that
+  means `node->as<MorphMeshInstance>()` is UNSAFE: `is_a()` only checks
+  the inherited `NT_MESHINSTANCE`, so it returns a bogus (but non-null)
+  pointer for a PLAIN `MeshInstance` too, not just a real
+  `MorphMeshInstance`. This is the opposite failure mode from the Behavior
+  `NodeType` gotcha below (there, siblings needed their own type to be
+  told apart; here, deliberately NOT having one is correct, but makes
+  `as<T>()` wrong for this one specific subclass). Use `dynamic_cast`
+  instead wherever code needs to tell them apart (RTTI isn't disabled
+  anywhere in this repo's CMake) — see `SceneSerializer::SaveNode`/
+  `LoadNode` and `InspectorPanel::DrawMorphAnimation`'s dispatch for the
+  only two places that currently do.
+- `GrassSystemNode`'s clumps are baked into its mesh in whatever space
+  they're given (`addClump`/`fillArea`), and `SceneRenderer::draw_grass()`
+  uploads **no model matrix** — the node's own `Node3D` position/rotation/
+  scale has zero effect on where grass actually renders. Clump positions
+  passed to `addClump`/`fillArea` must be world-space already (the Viewport
+  grass brush does this via its raycast hit point directly). Moving/
+  rotating a `GrassSystemNode` in the Inspector only relocates its own
+  gizmo/locator, never the grass.
+- Concrete `Behavior` subclasses (`FreeFlyBehavior`, `OrbitBehavior`, etc.)
+  each need their **own** `NodeType` value (`NT_BEHAVIOR_FREEFLY`, ...) and
+  their own `ClassType`/`is_a()` override — without one, `Node::as<T>()`
+  (which checks `is_a(T::ClassType)`) can't distinguish between the 7
+  subclasses: they all inherit `Behavior::ClassType = NT_BEHAVIOR`, so
+  every `as<AnySpecificBehaviorType>()` call matches every Behavior
+  instance regardless of its real type — silently corrupting anything that
+  dispatches on it (`SceneSerializer::SaveBehaviorNode`,
+  `InspectorPanel::DrawOneBehavior`). Hit for real: a saved/reloaded
+  `RotatorBehavior` came back as a `FreeFlyBehavior` in testing. Same
+  pattern already used correctly by `PointLight`/`SpotLight` — mirror that
+  for any future `Behavior` subclass (or any other class hierarchy dispatched
+  via `as<T>()`).
+- ImGui `DockBuilder*` setup must run **before** `ImGui::DockSpace()` each
+  frame, guarded by `if (!DockBuilderGetNode(id))` so it only builds the
+  default layout once. Building it after `DockSpace()` makes every panel
+  open as a separate floating window instead of docking.
+- Mesh assets need an explicit `->upload()` call after creation
+  (`AssetManager::createCube()` etc. don't upload automatically) —
+  `collect_grouped()` silently skips any `MeshInstance` whose mesh isn't
+  uploaded, with no warning. All the `AssetManager::create*`/`load*`
+  helpers already do this internally; only matters if you build a `Mesh`
+  by hand.
+- `AssetManager::create*`/`load*` return the **existing** entry on a name
+  collision — never reuse a display name as the asset registry name for
+  two different instances/sizes, or the second silently gets the first's
+  geometry. `SceneSerializer`'s primitive creators mint unique
+  `editor_<name>_<counter>` registry names for exactly this reason.
+- A stale `imgui.ini` from a previous run can make new panels/dock targets
+  silently ignore the `DockBuilderDockWindow()` call for them (the saved
+  layout doesn't know about the new window, so ImGui auto-places it
+  instead) — delete it when a newly added panel isn't landing where the
+  code says it should. It's written next to the process's **cwd**, which
+  for this repo's usual launch pattern is the repo root, not `bin/` —
+  check both.
+- `ImGui::PushStyleColor`/`PopStyleColor` must be paired using a value
+  **snapshotted before** the widget that might change it, not re-read
+  after — `if (x) Push(); if (Button()) x = !x; if (x) Pop();` pops zero or
+  two times whenever the click flips `x`, unbalancing ImGui's style stack
+  (this crashed the Viewport's grid/snap toggle buttons once). Match the
+  gizmo-operation buttons' existing pattern: compute `bool wasX = x;` first,
+  branch on that snapshot for both Push and Pop.
+- `ImGuiFileDialog` in `Mode::ChooseFolder`: a single click on a directory
+  row now descends into it (see `SelectEntry()`'s special case) — it used
+  to require a double-click, which read as "can't navigate into folders".
+- A `GamePanel`/similar preview whose image can be **larger** than its
+  panel (e.g. `ViewportFitMode::Crop`) needs its own
+  `BeginChild(..., ImGuiWindowFlags_NoScrollbar | NoScrollWithMouse)`
+  around the image — otherwise the oversized content scrolls the *whole*
+  window, hiding any toolbar drawn above it.
+- Nothing autosaves. `Editor::~Editor()` calls `SaveCurrentScene()` once as
+  a last-resort catch-all (so quitting normally doesn't lose e.g. a "Set as
+  Active Camera" click that never triggered an explicit save), but a crash
+  or force-kill still loses unsaved edits same as any editor without
+  autosave.
+
+## Status / what's next
+
+Done: docking layout, Lumos-matching dark theme, MDI icon font, post-
+process (SSAO/Bloom/Godrays) working in both editor panels, Viewport
+(fly/orbit/pan camera, 2D ortho mode with a scaled-up 3D cursor, gizmo +
+snap, click-to-pick, grid, camera frustum gizmo, light gizmos, Unity-style
+axis nav gizmo — click a handle to snap, drag to free-orbit, cursor
+hover-fade ring, FPS overlay) and Game (active-camera preview, aspect/fit)
+panels, Hierarchy (Create menu organized into Special Nodes/3D/2D/Mesh
+Asset submenus; create/duplicate/delete/move/reparent-or-promote, all
+undoable), Inspector (transform, name/tag/visible/active, camera lens +
+active-camera picker, light params, material + textures + multi-slot +
+Kind switcher + Surfaces list, primitive shape/dims creator incl.
+Heightfield, Lens Flare, Billboard, Water/Ocean, Mirror, Behavior
+attach+edit), Console, Settings (collapsible, project-wide). Project
+system: New/Open Project, multi-scene switching, asset import (mesh +
+texture, single file or whole folder) with a real folder-tree Assets panel
+(List/Grid/Details, drag-drop, "Save as .h3d" conversion), per-project
+settings, recent-projects + window-geometry persistence. `SceneSerializer`
+lives in `scene/` (engine-level), not `editor/`. Local point/spot lights,
+lens flares, water/ocean/mirror reflection+refraction, grass, trees,
+particles, decals, ribbon trails, and billboards all actually render in
+`ViewportPanel`/`GamePanel` now (see the `render()`-parity gotcha above)
+— not just the screen `render()` path.
+
+**Phase A (user-confirmed priority) is done**: Behavior components (attach
+via Inspector "Add Behavior", all 7 concrete types with full field editing
+and save/load), Water/Ocean creation + Inspector, Mirror creation +
+Inspector (spawns pre-tilted as a vertical wall mirror), Billboard
+creation + Inspector.
+
+Grass painting is also done: Hierarchy > Create > Special Nodes > Grass
+spawns a blank `GrassSystemNode`; its Inspector section (`DrawGrassSystem`
+in `InspectorPanel.cpp`) has a texture picker, blade-type combo
+(Single/Cross/TriCross — switching it recreates the node in place, same
+"no in-place shape switch" limit as a primitive `MeshInstance`), wind/
+cutout fields, a Clear button, and a Paint Mode toggle + brush radius/
+density/size sliders (state lives on `Editor`, see `grass_paint_active()`
+etc.). While Paint Mode is on and a `GrassSystemNode` is selected,
+`ViewportPanel` repurposes LMB (throttled by distance from the last tick,
+not every frame) to scatter clumps at the world-space raycast hit point
+under the brush via `fillArea()` + `build()`, and pushes one
+`PaintGrassCommand` (undoable) per whole press-to-release stroke, not per
+tick — same shape as the gizmo's `TransformCommand`. See the
+`draw_grass()`/no-model-matrix gotcha above before touching clump
+placement math.
+
+`WayPointNode` (`scene/include/scene/WayPointNode.hpp`, header-only, no
+`.cpp`/CMakeLists entry needed) is also done — a set of points ("connection
+points" for patrol routes, spline control points, spawn markers, whatever
+game code needs) stored LOCAL to the node's own transform (deliberately
+NOT world-space like `GrassSystemNode`'s clumps — moving/rotating the node
+moves the whole path together, the normal `Node3D` behavior). Created via
+Hierarchy > Special Nodes > WayPoint, spawns at the cursor with one point
+at local (0,0,0) (so it lands exactly at the cursor for free). Inspector
+section is an editable point list (index/X/Y/Z/remove) + "Closed Loop"
+checkbox + "Add Point (at 3D Cursor)". This was the first node type where
+sub-node selection matters: `Editor::selected_waypoint()` (mirrors
+`selected_surface()`'s precedent) tracks which point is being edited, -1 =
+none. Clicking a point directly in the Viewport sets both the node AND
+that point selected in one click (`PickNodeRec`'s optional
+`bestWaypointIndex` out-param). With a point selected, the gizmo attaches
+to THAT POINT's world position (Translate only — points have no rotation/
+scale) instead of the node's own transform; one `MoveWaypointCommand` per
+whole drag, same shape as `TransformCommand`. `SceneRenderer::
+draw_waypoint_path()` draws the polyline + per-point wire spheres
+(highlighted differently for the selected one). See the "3-part checklist"
+gotcha above — this type got all three (serializer, Inspector, pick+
+highlight) from the start, unlike the ones that had to be retrofitted.
+
+Animation Phase 1 ("get a character on screen") is done: `.md2`/`.md3`
+are importable mesh files now (`AssetImporter::IsMorphMeshFile`), and
+`CreateAssetMeshInstance` auto-detects a morph asset (via `AssetManager::
+getMorphKeyframes()`, populated by `load_md2_mesh`/`load_md3_mesh`) and
+builds a `MorphMeshInstance` instead of a plain `MeshInstance` — same
+Hierarchy > Mesh Asset entry, no separate creation UI needed. The
+Inspector's "Morph Animation" section (`DrawMorphAnimation`) is hand-
+authored clip entry (name/first/last/fps/loop — MD2/MD3 carry no clip
+metadata of their own, Quake's `.cfg` convention isn't parsed) + a per-clip
+Play button; full save/load round-trip verified. **`MorphMeshInstance`
+deliberately has no own `NodeType`** (its own header comment: inherits
+`NT_MESHINSTANCE` on purpose so the renderer treats it like any other
+mesh) — this means `as<MorphMeshInstance>()` is UNSAFE (it'd wrongly match
+a plain `MeshInstance` too, since `is_a()` only checks the inherited type)
+and every place that needs to tell them apart uses `dynamic_cast` instead
+(the only place in this codebase that does — `SceneSerializer::SaveNode`/
+`LoadNode` and `InspectorPanel::DrawMorphAnimation`'s dispatch). RTTI isn't
+disabled anywhere in this repo's CMake, so this is safe to lean on.
+
+Still not started: no scrub bar/timeline (`MorphAnimator` has no seek/
+`set_time`, only `play()`/crossfade — a real engine addition, not just
+UI), skeletal import (`.h3d` SKEL/SKIN, `.anim`, animated `.b3d`/glTF/IQM
+via `SkinnedMeshInstance` — `AssetManager::loadSkinnedMesh`/
+`loadAnimation` already exist engine-side, zero editor integration),
+MD3 tag-based multi-part assembly UI (`TagAttachment` already exists
+engine-side for the gluing itself, just needs a Hierarchy/Inspector path),
+and any dedicated Animation panel (only makes sense once there's a seek
+API to scrub against).
+
+Terrain Phase 1 (`TerrainNode`, plain load-once heightmap terrain) is also
+done: Hierarchy > Special Nodes > Terrain spawns a blank `TerrainNode` at
+the cursor; the Inspector's `DrawTerrainCreator` (blank-mesh case, same
+"picker + Create button, disables itself once built" shape as
+`DrawPrimitiveCreator`) picks a heightmap image + width/height/depth +
+texture tiling, then calls `load_heightmap()`. `TerrainNode : public
+MeshInstance` with its own distinct `NodeType` (`NT_TERRAIN`, unlike
+`MorphMeshInstance`) — click-to-pick, the selection wire-box, and
+rendering all come for free through the existing `MeshInstance` AABB
+path, no `PickNodeRec`/selection-marker/render-parity work needed (unlike
+every other node type added this session). `TerrainNode` gained its own
+persisted state (`heightmap_path()`/`get_terrain_scale()`/`tex_u()`/
+`tex_v()`, set by `load_heightmap()`) purely for `SceneSerializer` to
+reload it, since none of that existed as queryable state before.
+`SaveMaterialFields()`/`LoadMaterialFields()` were factored out of the
+primitive mesh save/load branch (both now shared with terrain) as part of
+this — same material persistence a primitive gets. **`TerrainNode`'s own
+`get_type()` returns `NT_TERRAIN`, not `NT_MESHINSTANCE`** — it does NOT
+fall into the generic `"mesh"` SceneSerializer branch (which checks
+`node->get_type() == NT_MESHINSTANCE` exactly), so it needed its own
+explicit `"terrain"` type branch or it would've silently saved as an empty
+`"node3d"` and lost everything on reload — the same class of bug already
+hit for LensFlare/Billboard/Behavior, worth checking for any future
+`MeshInstance` subclass with its own `NodeType`.
+
+Not started yet, per the user's own longer wishlist (roughly Phase B
+onward, not yet re-confirmed in this priority order — ask before assuming
+sequencing):
+1. Ribbon Trail creation + Inspector.
+2. Stairs primitive (distance/rise/steps params, generates stacked cubes).
+3. Animation timeline panel (MD2/MD3/skeletal keyframe scrubbing, drag to
+   set current frame and see the mesh update), MD3 tag-based multi-part
+   assembly, skeleton bone/joint editing.
+4. Terrain Phase 2 (`TerrainLodNode`) — real height-paint brushes
+   (`modify_height()`/`smooth_area()` already exist engine-side), but
+   needs per-frame `set_camera_position()`/`set_camera_forward()` wiring
+   into `ViewportPanel`/`GamePanel` first (LOD depends on it) — the same
+   "editor panels get nothing for free" shape as `update_lights()` etc.
+   Terrain Phase 3+ (`TerrainPagingNode` — paging + texture splatting,
+   `InfiniteTerrainNode` — procedural infinite tiling, `TiledTerrainNode` —
+   tile-atlas painting) are bigger still: neither `TerrainPagingNode` nor
+   `InfiniteTerrainNode` is a `MeshInstance`, so BOTH need a real
+   `SceneRenderer` extraction (their own `render_pages()`/patch-draw calls
+   wired into `draw_scene_effects()` or a sibling) before they'd render in
+   the editor at all — not started, not even scoped in detail yet.
+5. Prefabs system — doesn't exist at all yet; touches `Project`,
+   `SceneSerializer`, Assets panel, and Hierarchy. User's own framing: a
+   particle emitter (or similar) needs to be authorable as a prefab
+   without living in the scene tree itself.
+6. Full Particle system editor (tied to Prefabs per the user's own
+   framing — author/preview/save a particle behavior as a reusable asset,
+   not just place a `ParticleSystemNode` with hardcoded fields).
+7. `AssetsPanel` thumbnails (currently icon-only; Lumos's
+   `Editor/Source/ResourcePanel.h/.cpp` has a thumbnail-cache reference if
+   picked back up).
+8. `receive_shadow` per-`MeshInstance` (parallel to the already-shipped
+   `cast_shadow`) — needs shader-level work (a per-instance uniform/
+   attribute), bigger than `cast_shadow`'s pure collection-side filter.
+9. No real Play mode (scene logic execution) — `GamePanel` is a preview
+   only; don't add Play/Pause before there's actual runtime logic to gate.
+10. 2D nodes — explicitly saved for last, no design work started. User's
+    own framing (2026-07-25): Unity-2D style, NOT a separate flat sprite
+    renderer — 2D content still goes through the 3D pipeline with real
+    depth, ordered via layers rather than a parallel 2D-only render path.
+
+There's also a running cross-check against the 3 hand-coded games in
+`games/` (`zekeonyoursix`, `hoverjet`, `urbantactics`) — the user's stated
+long-term goal is editor parity with what they already build in code. As
+of 2026-07-25: all three use `ParticleSystemNode` (zero editor support —
+highest-value gap), 2 of 3 use `RibbonTrailNode`, `TreeSystemNode` and
+`DecalSystemNode` each appear in one. Re-grep `games/*/src/*.{cpp,hpp}`
+for node class names before trusting this table stays current.
+
+User's own stated instruction for this editor: **think through the overall
+logic/architecture before bolting on individual features** — batch related
+asks into one coherent design pass rather than implementing each in
+isolation as it's requested.
+
+Testing: implement, build, hand off — don't spend turns writing temporary
+numeric-verification test hooks (the env-gated `Editor` constructor
+pattern used earlier this session, see git history) unless explicitly
+asked to verify something specific. The user does their own testing
+(visual, in the running editor) and would rather get the feature sooner.
+Screenshots were already off-limits before this — now the whole "prove it
+numerically first" step is too. Still always build before handing off.

@@ -41,6 +41,9 @@ bool TerrainNode::load_heightmap(const char* path, float sx, float sy, float sz,
     m_mapW = img.width;
     m_mapH = img.height;
     m_terrainScale = Vec3(sx, sy, sz);
+    m_heightmapPath = path;
+    m_texU = texU;
+    m_texV = texV;
     delete[] m_heightData;
     m_heightData = new float[(size_t)m_mapW * m_mapH];
     for (int z = 0; z < m_mapH; ++z)

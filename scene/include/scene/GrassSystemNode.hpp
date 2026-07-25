@@ -54,6 +54,10 @@ public:
     // afterward, same as addClump()/fillArea()
     void set_clumps(const std::vector<Clump>& c) { m_clumps = c; }
     int max_clumps() const { return m_maxClumps; }
+    // purely a soft cap checked in addClump() — no mesh/buffer is
+    // pre-sized off it, so changing it in place is safe (unlike grass_type,
+    // which needs the full recreate — see DrawGrassSystem's blade-type combo)
+    void set_max_clumps(int m) { m_maxClumps = m; }
     GrassType grass_type() const { return m_grassType; }
 
     gl::Texture* texture = nullptr; // non-owning (AssetManager)

@@ -17,6 +17,7 @@
 #include <scene/MirrorNode.hpp>
 #include <scene/GrassSystemNode.hpp>
 #include <scene/WayPointNode.hpp>
+#include <scene/TerrainNode.hpp>
 
 // Node is constructed unattached (not via Node::create_child, which attaches
 // immediately) so Do()/Undo() can toggle attachment the same way
@@ -177,6 +178,13 @@ void HierarchyPanel::DrawCreateMenu(Node* parent)
         }
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Starts with one point at the 3D cursor — add more from the Inspector");
+        if (ImGui::MenuItem("Terrain"))
+        {
+            m_pendingCreateParent = parent;
+            m_pendingCreatePrimitive = -14;
+        }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Blank — pick a heightmap image and dimensions in the Inspector");
         ImGui::EndMenu();
     }
 
@@ -244,6 +252,7 @@ static const char* NodeIcon(Node* node, bool hasChildren, bool open)
         case NT_OCEAN: return ICON_MDI_WAVES;
         case NT_MIRROR: return ICON_MDI_REFLECT_HORIZONTAL;
         case NT_GRASSSYSTEM: return ICON_MDI_SPROUT;
+        case NT_TERRAIN: return ICON_MDI_TERRAIN;
         case NT_WAYPOINT: return ICON_MDI_MAP_MARKER_PATH;
         case NT_BEHAVIOR:
         case NT_BEHAVIOR_FREEFLY:
@@ -540,9 +549,14 @@ void HierarchyPanel::OnImGui()
             // Viewport gizmo — draw_grass() applies no model matrix (see
             // CLAUDE.md gotcha), so moving this node never moves the
             // clumps themselves, only where painted world-space positions
-            // land is what matters
+            // land is what matters. One clump at the cursor (world-space,
+            // same as every Paint Mode stroke) so it isn't invisible/empty
+            // until Paint Mode is turned on — same "lands at the cursor for
+            // free" convention as WayPoint's first point above.
             GrassSystemNode* grass = new GrassSystemNode("Grass");
             grass->set_position(cursor.x, cursor.y, cursor.z);
+            grass->addClump(cursor);
+            grass->build();
             node = grass;
         }
         else if (primitive == -13)
@@ -554,6 +568,15 @@ void HierarchyPanel::OnImGui()
             wp->set_position(cursor.x, cursor.y, cursor.z);
             wp->add_point(Vec3(0.f, 0.f, 0.f));
             node = wp;
+        }
+        else if (primitive == -14)
+        {
+            // blank — no mesh until the Inspector's heightmap/dims picker
+            // "Create" is used, same "blank until picked" shape as Mesh
+            // Instance/Grass above
+            TerrainNode* terrain = new TerrainNode("Terrain");
+            terrain->set_position(cursor.x, cursor.y, cursor.z);
+            node = terrain;
         }
         else
         {

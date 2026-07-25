@@ -20,8 +20,8 @@ public:
 
     TiledTerrainNode(int tilesInSide = 8, float patchLen = 1.f, int tilesPerPatch = 1,
                      u8 defaultTile = 0, const std::string& name = "TiledTerrain")
-        : MeshInstance(name), m_tilesInSide(tilesInSide), m_patchLen(patchLen),
-          m_tilesPerPatch(tilesPerPatch), m_defaultTile(defaultTile)
+        : MeshInstance(name), m_tilesInSide(tilesInSide), m_tilesPerPatch(tilesPerPatch),
+          m_patchLen(patchLen), m_defaultTile(defaultTile)
     {
         m_type = NT_TILEDTERRAIN;
     }

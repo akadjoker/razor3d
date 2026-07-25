@@ -18,6 +18,7 @@
 #include <scene/GrassSystemNode.hpp>
 #include <scene/WayPointNode.hpp>
 #include <scene/MorphMeshInstance.hpp>
+#include <scene/TerrainNode.hpp>
 #include <scene/Behavior.hpp>
 #include <scene/FreeFlyBehavior.hpp>
 #include <scene/OrbitBehavior.hpp>
@@ -335,6 +336,62 @@ void InspectorPanel::DrawMaterial(MeshInstance* mesh)
 // effect as the Create button becoming permanently unusable, just without
 // leaving dead disabled UI sitting around afterward. No re-parametrize-in-
 // place for v1 — delete + recreate the node to change shape/dims later.
+// Heightmap picker mirrors DrawPrimitiveCreator's own Heightfield case
+// (project asset combo by relativePath) — separate function because
+// TerrainNode's creation args (sx/sy/sz/texU/texV via load_heightmap())
+// don't fit PrimitiveDims/CreatePrimitiveMeshAsset's shape at all, and
+// blending the two would make DrawPrimitiveCreator harder to follow for
+// both cases.
+void InspectorPanel::DrawTerrainCreator(TerrainNode* terrain)
+{
+    static TerrainNode* lastTerrain = nullptr;
+    static std::string heightmap;
+    static float sx = 200.f, sy = 30.f, sz = 200.f, texU = 8.f, texV = 8.f;
+    if (terrain != lastTerrain)
+    {
+        lastTerrain = terrain;
+        heightmap.clear();
+        sx = 200.f;
+        sy = 30.f;
+        sz = 200.f;
+        texU = 8.f;
+        texV = 8.f;
+    }
+
+    Project* project = m_editor->project();
+
+    ImGuiPropertyGrid::Begin("terrain_creator_grid");
+    ImGuiPropertyGrid::Label("Heightmap");
+    std::string current = heightmap.empty() ? "None" : heightmap;
+    if (ImGui::BeginCombo("##terrain_heightmap", current.c_str()))
+    {
+        if (project)
+            for (const AssetEntry& e : project->assets())
+            {
+                if (!IsSupportedTextureFile(e.relativePath)) continue;
+                if (ImGui::Selectable(e.relativePath.c_str(), heightmap == e.relativePath))
+                    heightmap = e.relativePath;
+            }
+        ImGui::EndCombo();
+    }
+    ImGuiPropertyGrid::DragFloat("Width (X)", &sx, 1.f, 1.f, 100000.f);
+    ImGuiPropertyGrid::DragFloat("Height (Y)", &sy, 0.5f, 0.f, 10000.f);
+    ImGuiPropertyGrid::DragFloat("Depth (Z)", &sz, 1.f, 1.f, 100000.f);
+    ImGuiPropertyGrid::DragFloat("Tex U Tiles", &texU, 0.1f, 0.01f, 1000.f);
+    ImGuiPropertyGrid::DragFloat("Tex V Tiles", &texV, 0.1f, 0.01f, 1000.f);
+    ImGuiPropertyGrid::End();
+
+    bool canCreate = !heightmap.empty();
+    if (!canCreate) ImGui::BeginDisabled();
+    if (ImGui::Button("Create", ImVec2(-FLT_MIN, 0)))
+    {
+        terrain->load_heightmap(heightmap.c_str(), sx, sy, sz, texU, texV);
+        lastTerrain = nullptr; // force the static state above to reset if this same instance is ever blank again
+    }
+    if (!canCreate) ImGui::EndDisabled();
+    if (!canCreate && ImGui::IsItemHovered()) ImGui::SetTooltip("Pick a heightmap image first");
+}
+
 void InspectorPanel::DrawPrimitiveCreator(MeshInstance* mesh)
 {
     static const char* kShapeLabels[] = {"Cube",    "Sphere", "Plane",  "Cylinder",
@@ -450,6 +507,16 @@ void InspectorPanel::DrawPrimitiveCreator(MeshInstance* mesh)
 void InspectorPanel::DrawMesh(MeshInstance* mesh)
 {
     if (!ImGuiPropertyGrid::Section("Mesh")) return;
+
+    // Terrain isn't a project asset or a swappable primitive shape — it'd
+    // just silently replace the terrain's own procedural mesh with
+    // whatever the Asset combo below picks. TerrainNode has its own
+    // ClassType (unlike MorphMeshInstance), so as<T>() is safe here.
+    if (TerrainNode* terrain = mesh->as<TerrainNode>())
+    {
+        if (!terrain->get_mesh()) DrawTerrainCreator(terrain);
+        return;
+    }
 
     if (!mesh->get_mesh())
     {
@@ -610,11 +677,10 @@ void InspectorPanel::DrawBillboard(BillboardNode* bb)
     ImGuiPropertyGrid::Label("View Mode");
     if (ImGui::Combo("##bbviewmode", &viewMode, kViewModes, 3)) bb->set_view_mode((BillboardViewMode)viewMode);
 
-    static const char* kBlendModes[] = {"Alpha", "Additive"};
-    int blend = bb->blend == ParticleBlendMode::Additive ? 1 : 0;
+    static const char* kBlendModes[] = {"Alpha", "Additive", "Multiply", "Screen"};
+    int blend = (int)bb->blend;
     ImGuiPropertyGrid::Label("Blend");
-    if (ImGui::Combo("##bbblend", &blend, kBlendModes, 2))
-        bb->blend = blend == 1 ? ParticleBlendMode::Additive : ParticleBlendMode::Alpha;
+    if (ImGui::Combo("##bbblend", &blend, kBlendModes, 4)) bb->blend = (ParticleBlendMode)blend;
 
     ImGuiPropertyGrid::Checkbox("Depth Test", &bb->depthTest);
 
@@ -743,7 +809,12 @@ void InspectorPanel::DrawGrassSystem(GrassSystemNode* grass)
 
     ImGuiPropertyGrid::End();
 
-    ImGui::Text("Clumps: %d / %d", (int)grass->clumps().size(), grass->max_clumps());
+    ImGui::Text("Clumps: %d /", (int)grass->clumps().size());
+    ImGui::SameLine();
+    int maxClumps = grass->max_clumps();
+    ImGui::SetNextItemWidth(80);
+    if (ImGui::DragInt("Max##maxclumps", &maxClumps, 5.f, (int)grass->clumps().size(), 200000))
+        grass->set_max_clumps(maxClumps);
     ImGui::SameLine();
     if (ImGui::Button("Clear")) { grass->clear(); grass->build(); }
 
@@ -1047,14 +1118,46 @@ void InspectorPanel::DrawBehaviors(Node3D* node)
         if (Behavior* b = child->as<Behavior>())
             DrawOneBehavior(b);
 
-    static const char* kLabels[] = {"Free Fly", "Orbit", "Follow", "Oscillate", "Rotator", "Maya", "Character"};
+    // FreeFly/Orbit/Maya/Character all write position + look_at (or
+    // eye/mouse-look) straight onto the target (see each one's own header
+    // comment) — only meaningful when the target IS the camera; offering
+    // them on a mesh/light/etc. just silently does nothing useful.
+    // Rotator/Oscillate are generic transform animators (any Node3D);
+    // Follow explicitly covers both a chase CAM and a plain companion
+    // prop by its own doc, so it stays available either way.
+    struct Entry
+    {
+        const char* label;
+        int kind;
+    };
+    static const Entry kAllEntries[] = {
+        {"Free Fly", 0}, {"Orbit", 1}, {"Follow", 2}, {"Oscillate", 3},
+        {"Rotator", 4},  {"Maya", 5},  {"Character", 6},
+    };
+    static const Entry kNonCameraEntries[] = {
+        {"Follow", 2},
+        {"Oscillate", 3},
+        {"Rotator", 4},
+    };
+
+    bool isCamera = node->as<Camera3D>() != nullptr;
+    const Entry* entries = isCamera ? kAllEntries : kNonCameraEntries;
+    int count = isCamera ? (int)(sizeof(kAllEntries) / sizeof(kAllEntries[0]))
+                         : (int)(sizeof(kNonCameraEntries) / sizeof(kNonCameraEntries[0]));
+
     static int addIndex = 0;
+    if (addIndex >= count) addIndex = 0;
     ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * 0.6f);
-    ImGui::Combo("##addbehavior", &addIndex, kLabels, 7);
+    if (ImGui::BeginCombo("##addbehavior", entries[addIndex].label))
+    {
+        for (int i = 0; i < count; ++i)
+            if (ImGui::Selectable(entries[i].label, addIndex == i)) addIndex = i;
+        ImGui::EndCombo();
+    }
     ImGui::SameLine();
     if (ImGui::Button("Add Behavior"))
     {
-        switch (addIndex)
+        switch (entries[addIndex].kind)
         {
             case 0: node->add_child(new FreeFlyBehavior()); break;
             case 1: node->add_child(new OrbitBehavior()); break;

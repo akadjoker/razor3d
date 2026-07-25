@@ -27,8 +27,8 @@ public:
 
     explicit TerrainLodNode(const std::string& name = "TerrainLod", int maxLOD = 4,
                             int patchSize = 17)
-        : MeshInstance(name), m_maxLOD(maxLOD), m_patchSize(patchSize),
-          m_calcPatchSize(patchSize - 1)
+        : MeshInstance(name), m_patchSize(patchSize), m_calcPatchSize(patchSize - 1),
+          m_maxLOD(maxLOD)
     {
         m_type = NT_TERRAINLOD;
     }

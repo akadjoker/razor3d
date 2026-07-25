@@ -39,7 +39,8 @@ int main(int argc, char** argv)
         return 1;
     }
     renderer.set_light_dir(Vec3(0.4f, -0.7f, 0.3f));
-    if (const char* sky = getenv("COREGL_SKY"); sky && sky[0] == 'b')
+    const char* sky = getenv("COREGL_SKY");
+    if (sky && sky[0] == 'b')
     {
         // cubemap skybox   the sun light keeps working —
         // lighting is driven by set_light_dir 

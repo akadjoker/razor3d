@@ -20,6 +20,7 @@
 #include <scene/WayPointNode.hpp>
 #include <scene/MorphMeshInstance.hpp>
 #include <scene/MorphAnimation.hpp>
+#include <scene/TerrainNode.hpp>
 #include <scene/FreeFlyBehavior.hpp>
 #include <scene/OrbitBehavior.hpp>
 #include <scene/FollowBehavior.hpp>
@@ -191,6 +192,27 @@ void SaveBehaviorNode(Node* node, json& out)
     }
 }
 
+// Shared by the primitive-mesh and terrain save branches below — both
+// carry a single Material the same way (a MeshInstance's materials()[0]).
+void SaveMaterialFields(json& materialOut, Material* mat)
+{
+    materialOut["color"] = {mat->base_color.x, mat->base_color.y, mat->base_color.z};
+    materialOut["double_sided"] = mat->double_sided;
+    materialOut["unlit"] = mat->unlit;
+    if (mat->kind == MaterialKind::Reflective)
+    {
+        materialOut["kind"] = "reflective";
+        materialOut["reflectivity"] = static_cast<ReflectiveMaterial*>(mat)->reflectivity;
+    }
+    else if (mat->kind == MaterialKind::PBR)
+    {
+        PBRMaterial* pbr = static_cast<PBRMaterial*>(mat);
+        materialOut["kind"] = "pbr";
+        materialOut["metallic"] = pbr->metallic;
+        materialOut["roughness"] = pbr->roughness;
+    }
+}
+
 void SaveNode(Node* node, json& out, Camera3D* activeCamera)
 {
     if (node->get_type() == NT_BEHAVIOR)
@@ -248,26 +270,23 @@ void SaveNode(Node* node, json& out, Camera3D* activeCamera)
                 out["dims"]["height_scale"] = mi->primitive_height_scale;
             }
             const std::vector<Material*>& mats = mi->get_materials();
-            if (!mats.empty() && mats[0])
-            {
-                Material* mat = mats[0];
-                out["material"]["color"] = {mat->base_color.x, mat->base_color.y, mat->base_color.z};
-                out["material"]["double_sided"] = mat->double_sided;
-                out["material"]["unlit"] = mat->unlit;
-                if (mat->kind == MaterialKind::Reflective)
-                {
-                    out["material"]["kind"] = "reflective";
-                    out["material"]["reflectivity"] = static_cast<ReflectiveMaterial*>(mat)->reflectivity;
-                }
-                else if (mat->kind == MaterialKind::PBR)
-                {
-                    PBRMaterial* pbr = static_cast<PBRMaterial*>(mat);
-                    out["material"]["kind"] = "pbr";
-                    out["material"]["metallic"] = pbr->metallic;
-                    out["material"]["roughness"] = pbr->roughness;
-                }
-            }
+            if (!mats.empty() && mats[0]) SaveMaterialFields(out["material"], mats[0]);
         }
+    }
+    else if (node->get_type() == NT_TERRAIN)
+    {
+        TerrainNode* terrain = static_cast<TerrainNode*>(node);
+        out["type"] = "terrain";
+        out["cast_shadow"] = terrain->cast_shadow;
+        out["heightmap"] = terrain->heightmap_path();
+        Vec3 scale = terrain->get_terrain_scale();
+        out["dims"]["x"] = scale.x;
+        out["dims"]["y"] = scale.y;
+        out["dims"]["z"] = scale.z;
+        out["dims"]["tex_u"] = terrain->tex_u();
+        out["dims"]["tex_v"] = terrain->tex_v();
+        const std::vector<Material*>& mats = terrain->get_materials();
+        if (!mats.empty() && mats[0]) SaveMaterialFields(out["material"], mats[0]);
     }
     else if (node->get_type() == NT_CAMERA3D)
     {
@@ -318,7 +337,10 @@ void SaveNode(Node* node, json& out, Camera3D* activeCamera)
         out["view_mode"] = bb->view_mode() == BillboardViewMode::Free      ? "free"
                             : bb->view_mode() == BillboardViewMode::Upright ? "upright"
                                                                              : "fixed";
-        out["blend"] = bb->blend == ParticleBlendMode::Additive ? "additive" : "alpha";
+        out["blend"] = bb->blend == ParticleBlendMode::Additive ? "additive"
+                       : bb->blend == ParticleBlendMode::Multiply ? "multiply"
+                       : bb->blend == ParticleBlendMode::Screen   ? "screen"
+                                                                   : "alpha";
         out["depth_test"] = bb->depthTest;
         if (bb->texture)
         {
@@ -459,6 +481,36 @@ Vec4 ReadVec4(const json& j, const char* key, const Vec4& def)
 {
     if (!j.contains(key) || !j[key].is_array() || j[key].size() != 4) return def;
     return Vec4(j[key][0].get<float>(), j[key][1].get<float>(), j[key][2].get<float>(), j[key][3].get<float>());
+}
+
+// Load-side counterpart of SaveMaterialFields() — constructs (and
+// Scene-owns) the right Material subclass from a "material" json object.
+Material* LoadMaterialFields(const json& mj, Scene& scene)
+{
+    Vec3 color = ReadVec3(mj, "color", Vec3(1.f, 1.f, 1.f));
+    std::string kind = mj.value("kind", std::string("basic"));
+
+    Material* mat = nullptr;
+    if (kind == "reflective")
+    {
+        ReflectiveMaterial* refl = scene.own_material(new ReflectiveMaterial(color));
+        refl->reflectivity = mj.value("reflectivity", 0.6f);
+        mat = refl;
+    }
+    else if (kind == "pbr")
+    {
+        PBRMaterial* pbr = scene.own_material(new PBRMaterial(color));
+        pbr->metallic = mj.value("metallic", 0.f);
+        pbr->roughness = mj.value("roughness", 0.5f);
+        mat = pbr;
+    }
+    else
+    {
+        mat = scene.create_material(color.x, color.y, color.z);
+    }
+    mat->double_sided = mj.value("double_sided", false);
+    mat->unlit = mj.value("unlit", false);
+    return mat;
 }
 
 Node* LoadNode(const json& j, Node* parent, Scene& scene)
@@ -605,35 +657,22 @@ Node* LoadNode(const json& j, Node* parent, Scene& scene)
             mi = CreatePrimitiveMeshInstance(parent, prim, name);
         }
         mi->cast_shadow = j.value("cast_shadow", true);
-        if (j.contains("material"))
-        {
-            const json& mj = j["material"];
-            Vec3 color = ReadVec3(mj, "color", Vec3(1.f, 1.f, 1.f));
-            std::string kind = mj.value("kind", std::string("basic"));
-
-            Material* mat = nullptr;
-            if (kind == "reflective")
-            {
-                ReflectiveMaterial* refl = scene.own_material(new ReflectiveMaterial(color));
-                refl->reflectivity = mj.value("reflectivity", 0.6f);
-                mat = refl;
-            }
-            else if (kind == "pbr")
-            {
-                PBRMaterial* pbr = scene.own_material(new PBRMaterial(color));
-                pbr->metallic = mj.value("metallic", 0.f);
-                pbr->roughness = mj.value("roughness", 0.5f);
-                mat = pbr;
-            }
-            else
-            {
-                mat = scene.create_material(color.x, color.y, color.z);
-            }
-            mat->double_sided = mj.value("double_sided", false);
-            mat->unlit = mj.value("unlit", false);
-            mi->set_material(mat);
-        }
+        if (j.contains("material")) mi->set_material(LoadMaterialFields(j["material"], scene));
         node = mi;
+    }
+    else if (type == "terrain")
+    {
+        TerrainNode* terrain = parent->create_child<TerrainNode>(name);
+        terrain->cast_shadow = j.value("cast_shadow", true);
+        std::string heightmap = j.value("heightmap", std::string());
+        if (!heightmap.empty() && j.contains("dims") && j["dims"].is_object())
+        {
+            const json& dj = j["dims"];
+            terrain->load_heightmap(heightmap.c_str(), dj.value("x", 100.f), dj.value("y", 20.f),
+                                    dj.value("z", 100.f), dj.value("tex_u", 1.f), dj.value("tex_v", 1.f));
+        }
+        if (j.contains("material")) terrain->set_material(LoadMaterialFields(j["material"], scene));
+        node = terrain;
     }
     else if (type == "camera")
     {
@@ -686,8 +725,11 @@ Node* LoadNode(const json& j, Node* parent, Scene& scene)
         bb->set_view_mode(viewMode == "upright" ? BillboardViewMode::Upright
                           : viewMode == "fixed"  ? BillboardViewMode::Fixed
                                                   : BillboardViewMode::Free);
-        bb->blend = j.value("blend", std::string("additive")) == "alpha" ? ParticleBlendMode::Alpha
-                                                                          : ParticleBlendMode::Additive;
+        std::string blendStr = j.value("blend", std::string("additive"));
+        bb->blend = blendStr == "alpha"      ? ParticleBlendMode::Alpha
+                    : blendStr == "multiply" ? ParticleBlendMode::Multiply
+                    : blendStr == "screen"   ? ParticleBlendMode::Screen
+                                              : ParticleBlendMode::Additive;
         bb->depthTest = j.value("depth_test", true);
         if (j.contains("texture"))
             bb->texture = assets::AssetManager::instance().getTexture(j["texture"].get<std::string>().c_str());

@@ -2,6 +2,7 @@
 
 #include "scene/MeshInstance.hpp"
 #include "scene/Mesh.hpp"
+#include <string>
 
 // Block-based heightmap terrain
 // The heightmap becomes blocks of 33x33 vertices, each with its own AABB —
@@ -48,6 +49,15 @@ public:
     Vec3 normal_at(float wx, float wz) const;  // nearest sample
     TerrainRaycastResult raycast(const Ray& ray, float maxDist) const;
 
+    // Creation params, kept around for scene persistence (SceneSerializer
+    // reloads a terrain by calling load_heightmap() again, same as any
+    // other procedurally-built mesh in this codebase) — set by
+    // load_heightmap(), not build() (which has no path to remember).
+    const std::string& heightmap_path() const { return m_heightmapPath; }
+    const Vec3& get_terrain_scale() const { return m_terrainScale; }
+    float tex_u() const { return m_texU; }
+    float tex_v() const { return m_texV; }
+
 protected:
     void _release_gpu() override { m_terrainMesh.release_gpu(); }
 
@@ -60,4 +70,6 @@ private:
     int m_mapW = 0, m_mapH = 0;
     Vec3 m_terrainScale = Vec3(1.f, 1.f, 1.f);
     Mesh m_terrainMesh; // owned; one surface per block
+    std::string m_heightmapPath;
+    float m_texU = 1.f, m_texV = 1.f;
 };

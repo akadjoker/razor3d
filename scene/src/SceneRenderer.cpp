@@ -1282,6 +1282,28 @@ void SceneRenderer::draw_trees(const Mat4& viewProj)
     }
 }
 
+// Shared by draw_particles()/draw_ribbontrails()/draw_billboards() — every
+// per-system/per-node blend mode dispatch was a repeated 2-way ternary
+// before Multiply/Screen existed; one switch here instead of four.
+static void ApplyParticleBlend(ParticleBlendMode mode)
+{
+    switch (mode)
+    {
+        case ParticleBlendMode::Additive:
+            gl::Renderer::SetBlendFactors(gl::BlendFactor::SRC_ALPHA, gl::BlendFactor::ONE);
+            break;
+        case ParticleBlendMode::Multiply:
+            gl::Renderer::SetBlendFactors(gl::BlendFactor::DST_COLOR, gl::BlendFactor::ZERO);
+            break;
+        case ParticleBlendMode::Screen:
+            gl::Renderer::SetBlendFactors(gl::BlendFactor::ONE, gl::BlendFactor::ONE_MINUS_SRC_COLOR);
+            break;
+        default: // Alpha
+            gl::Renderer::SetBlendFactors(gl::BlendFactor::SRC_ALPHA, gl::BlendFactor::ONE_MINUS_SRC_ALPHA);
+            break;
+    }
+}
+
 // Billboards are baked in world space by each node's simulation step
 // (Scene::update -> Node3D::_update -> simulate); here we only need the
 // camera basis to orient them and a viewProj to draw. Blend mode is
@@ -1302,11 +1324,7 @@ void SceneRenderer::draw_particles(const Mat4& viewProj)
     for (ParticleSystemNode* ps : m_particleSystems)
     {
         if (ps->active_count() <= 0) continue;
-        if (ps->blend == ParticleBlendMode::Additive)
-            gl::Renderer::SetBlendFactors(gl::BlendFactor::SRC_ALPHA, gl::BlendFactor::ONE);
-        else
-            gl::Renderer::SetBlendFactors(gl::BlendFactor::SRC_ALPHA,
-                                          gl::BlendFactor::ONE_MINUS_SRC_ALPHA);
+        ApplyParticleBlend(ps->blend);
         gl::Texture* tex = ps->texture ? ps->texture : &m_white;
         tex->Bind(0);
         ps->quad_mesh().vao().Bind();
@@ -1320,11 +1338,7 @@ void SceneRenderer::draw_particles(const Mat4& viewProj)
     for (DecalSystemNode* ds : m_decalSystems)
     {
         if (ds->active_count() <= 0) continue;
-        if (ds->blend == ParticleBlendMode::Additive)
-            gl::Renderer::SetBlendFactors(gl::BlendFactor::SRC_ALPHA, gl::BlendFactor::ONE);
-        else
-            gl::Renderer::SetBlendFactors(gl::BlendFactor::SRC_ALPHA,
-                                          gl::BlendFactor::ONE_MINUS_SRC_ALPHA);
+        ApplyParticleBlend(ds->blend);
         gl::Texture* tex = ds->texture ? ds->texture : &m_white;
         tex->Bind(0);
         ds->quad_mesh().vao().Bind();
@@ -1355,11 +1369,7 @@ void SceneRenderer::draw_ribbontrails(const Mat4& viewProj)
     {
         if (rt->index_count() == 0) continue;
         gl::Renderer::SetDepthTest(rt->depthTest);
-        if (rt->blend == ParticleBlendMode::Additive)
-            gl::Renderer::SetBlendFactors(gl::BlendFactor::SRC_ALPHA, gl::BlendFactor::ONE);
-        else
-            gl::Renderer::SetBlendFactors(gl::BlendFactor::SRC_ALPHA,
-                                          gl::BlendFactor::ONE_MINUS_SRC_ALPHA);
+        ApplyParticleBlend(rt->blend);
         gl::Texture* tex = rt->texture ? rt->texture : &m_white;
         tex->Bind(0);
         rt->quad_mesh().vao().Bind();
@@ -1388,11 +1398,7 @@ void SceneRenderer::draw_billboards(const Mat4& viewProj)
     for (BillboardNode* b : m_billboards)
     {
         gl::Renderer::SetDepthTest(b->depthTest);
-        if (b->blend == ParticleBlendMode::Additive)
-            gl::Renderer::SetBlendFactors(gl::BlendFactor::SRC_ALPHA, gl::BlendFactor::ONE);
-        else
-            gl::Renderer::SetBlendFactors(gl::BlendFactor::SRC_ALPHA,
-                                          gl::BlendFactor::ONE_MINUS_SRC_ALPHA);
+        ApplyParticleBlend(b->blend);
         gl::Texture* tex = b->texture ? b->texture : &m_white;
         tex->Bind(0);
         b->quad_mesh().vao().Bind();

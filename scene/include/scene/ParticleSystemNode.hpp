@@ -18,10 +18,17 @@ class Texture;
 // build_billboards(camRight, camUp) once the camera is known, and draws
 // the result with its own additive/alpha blend — the node never touches
 // GL directly.
+// Alpha: SRC_ALPHA/ONE_MINUS_SRC_ALPHA — normal transparency (smoke, cloth).
+// Additive: SRC_ALPHA/ONE — glow/fire/sparks, colors add and blow out to white.
+// Multiply: DST_COLOR/ZERO — darkens what's behind it (grime, shadows, tinted glass).
+// Screen: ONE/ONE_MINUS_SRC_COLOR — lightens without the hard blowout additive
+// gives at high opacity (softer glows, light shafts, holograms).
 enum class ParticleBlendMode
 {
     Alpha,
-    Additive
+    Additive,
+    Multiply,
+    Screen
 };
 
 enum class EmissionMode

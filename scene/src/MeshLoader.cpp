@@ -21,7 +21,6 @@ static const u32 kChunkMats = 0x4D415453; // "MATS"
 static const u32 kChunkBuff = 0x42554646; // "BUFF"
 static const u32 kChunkVrts = 0x56525453; // "VRTS"
 static const u32 kChunkIdxs = 0x49445853; // "IDXS"
-static const u32 kChunkSkin = 0x534B494E; // "SKIN"
 static const u32 kChunkSkel = 0x534B454C; // "SKEL"
 
 // the file stores null-terminated strings (ByteArray::readString is
