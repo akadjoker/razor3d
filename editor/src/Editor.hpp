@@ -81,6 +81,22 @@ public:
     float& grass_brush_min_size() { return m_grassBrushMinSize; }
     float& grass_brush_max_size() { return m_grassBrushMaxSize; }
 
+    // Tree paint tool state — same shape as the Grass paint tool above,
+    // consumed by ViewportPanel while the selected node is a
+    // TreeSystemNode. random_atlas picks a uniformly random atlas cell per
+    // painted tree (matches fillArea()'s own scatter behavior); off, every
+    // painted tree uses atlas_col/atlas_row fixed — lets a user paint one
+    // species/variant deliberately instead of always getting a random mix.
+    bool tree_paint_active() const { return m_treePaintActive; }
+    void set_tree_paint_active(bool active) { m_treePaintActive = active; }
+    float& tree_brush_radius() { return m_treeBrushRadius; }
+    float& tree_brush_density() { return m_treeBrushDensity; } // trees added per paint tick
+    float& tree_brush_min_size() { return m_treeBrushMinSize; }
+    float& tree_brush_max_size() { return m_treeBrushMaxSize; }
+    bool& tree_paint_random_atlas() { return m_treePaintRandomAtlas; }
+    int& tree_paint_atlas_col() { return m_treePaintAtlasCol; }
+    int& tree_paint_atlas_row() { return m_treePaintAtlasRow; }
+
     // Writes `mi`'s current mesh+materials out as a new .h3d Project asset
     // (MeshLoader::save) and switches `mi` onto the freshly-saved copy. A
     // no-op without a Project or a mesh to save.
@@ -146,6 +162,11 @@ private:
     bool m_grassPaintActive = false;
     float m_grassBrushRadius = 3.f, m_grassBrushDensity = 6.f;
     float m_grassBrushMinSize = 0.6f, m_grassBrushMaxSize = 1.2f;
+    bool m_treePaintActive = false;
+    float m_treeBrushRadius = 6.f, m_treeBrushDensity = 1.5f;
+    float m_treeBrushMinSize = 4.f, m_treeBrushMaxSize = 8.f;
+    bool m_treePaintRandomAtlas = true;
+    int m_treePaintAtlasCol = 0, m_treePaintAtlasRow = 0;
 
     std::vector<EditorPanel*> m_panels; // owns every panel; see BuildPanels() in Editor.cpp
     void BuildPanels();

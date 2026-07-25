@@ -5,6 +5,7 @@
 #include <scene/Math.hpp>
 #include <scene/Camera3D.hpp>
 #include <scene/GrassSystemNode.hpp>
+#include <scene/TreeSystemNode.hpp>
 #include <imgui.h>
 #include "../EditorPanel.hpp"
 
@@ -95,4 +96,10 @@ private:
     bool m_grassStrokeActive = false;
     Vec3 m_grassStrokeLastPos;
     std::vector<GrassSystemNode::Clump> m_grassStrokeBeforeClumps;
+
+    // Tree paint stroke — same shape as the Grass paint stroke above, for
+    // a selected TreeSystemNode while Editor::tree_paint_active() is on.
+    bool m_treeStrokeActive = false;
+    Vec3 m_treeStrokeLastPos;
+    std::vector<TreeSystemNode::Tree> m_treeStrokeBeforeTrees;
 };

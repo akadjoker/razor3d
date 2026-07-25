@@ -19,6 +19,7 @@
 #include <scene/WayPointNode.hpp>
 #include <scene/TerrainNode.hpp>
 #include <scene/ParticleSystemNode.hpp>
+#include <scene/TreeSystemNode.hpp>
 
 // Node is constructed unattached (not via Node::create_child, which attaches
 // immediately) so Do()/Undo() can toggle attachment the same way
@@ -193,6 +194,13 @@ void HierarchyPanel::DrawCreateMenu(Node* parent)
         }
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Spawns with a small default fire/glow setup — tweak it in the Inspector");
+        if (ImGui::MenuItem("Tree System"))
+        {
+            m_pendingCreateParent = parent;
+            m_pendingCreatePrimitive = -16;
+        }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Blank — pick a texture in the Inspector, then use Paint mode to scatter trees");
         ImGui::EndMenu();
     }
 
@@ -262,6 +270,7 @@ static const char* NodeIcon(Node* node, bool hasChildren, bool open)
         case NT_GRASSSYSTEM: return ICON_MDI_SPROUT;
         case NT_TERRAIN: return ICON_MDI_TERRAIN;
         case NT_PARTICLESYSTEM: return ICON_MDI_FIREWORK;
+        case NT_TREESYSTEM: return ICON_MDI_PINE_TREE;
         case NT_WAYPOINT: return ICON_MDI_MAP_MARKER_PATH;
         case NT_BEHAVIOR:
         case NT_BEHAVIOR_FREEFLY:
@@ -604,6 +613,18 @@ void HierarchyPanel::OnImGui()
                 ->setSize(Vec2(0.4f, 0.4f), Vec2(0.05f, 0.05f))
                 ->setColor(Vec4(1.f, 0.8f, 0.3f, 1.f), Vec4(1.f, 0.2f, 0.05f, 0.f));
             node = ps;
+        }
+        else if (primitive == -16)
+        {
+            // one tree at the cursor (renders as a plain white cross-quad
+            // via draw_trees()'s own texture fallback until a real texture
+            // is picked) so it isn't invisible/empty until Paint Mode is
+            // turned on — same convention as Grass above
+            TreeSystemNode* trees = new TreeSystemNode("Trees");
+            trees->set_position(cursor.x, cursor.y, cursor.z);
+            trees->addTree(cursor, Vec2(4.2f, 6.f));
+            trees->build();
+            node = trees;
         }
         else
         {

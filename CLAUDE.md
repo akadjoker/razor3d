@@ -446,10 +446,46 @@ and the selected-highlight both use a locator sphere (`RaySphereT`/
 since billboards are baked at simulate time, not tied to a fixed
 footprint.
 
+`TreeSystemNode` editor integration is also done, same overall shape as
+Grass (both are static-mesh billboard batches with a paint brush): Hierarchy
+> Special Nodes > Tree System spawns with one tree at the cursor (renders
+as a plain white cross-quad via `draw_trees()`'s own texture fallback
+until a real texture is picked) so it isn't invisible/empty until Paint
+Mode is turned on — same convention as Grass. `DrawTreeSystem` in
+`InspectorPanel.cpp` covers texture, atlas cols/rows
+(the node was purpose-built for one texture holding 4+ tree sprites — see
+its own header comment — cell index picked per tree, not per node), wind/
+cutout, a Clear button, and a Paint Mode toggle + brush radius/density/
+min-max size, plus (new relative to Grass) a "Random Atlas Cell" toggle —
+on, each painted tree gets a uniform-random cell like `fillArea()` always
+did; off, every tree in the stroke uses one fixed col/row so a user can
+paint one species/variant deliberately. That fixed-cell option required
+extending the engine's own `TreeSystemNode::fillArea()` with optional
+`fixedCol`/`fixedRow` params (default -1 = old random behavior, so
+existing game call sites are unaffected) rather than reimplementing the
+scatter math in the editor. `TreeSystemNode::Tree` was previously a
+*private* nested struct with no accessors at all (no `trees()`, no
+`set_trees()`, no `max_trees()` getter, no `atlas_cols()`/`atlas_rows()`
+getters) — none of that existed because no code outside the node itself
+had ever needed to read its tree list back out before. All of it had to be
+added for the Inspector/SceneSerializer/undo command to have anything to
+read or write, mirroring `GrassSystemNode::Clump`'s already-public shape.
+Pick+highlight uses a locator sphere exactly like Grass, for the same
+reason: `draw_trees()` applies no model matrix (positions are baked
+world-space at paint time), so the node's own transform is a pure locator
+with no mesh AABB to pick against.
+
 Not started yet, per the user's own longer wishlist (roughly Phase B
 onward, not yet re-confirmed in this priority order — ask before assuming
 sequencing):
-1. Ribbon Trail creation + Inspector.
+1. Ribbon Trail creation + Inspector — blocked on a design decision, not
+   yet made: `RibbonTrailNode::Chain` holds raw `Node3D*` pointers to
+   OTHER scene nodes (an emitter, and for blade chains a second tip
+   emitter), and nothing in `SceneSerializer` resolves a cross-node
+   reference by path/name after the whole tree loads. Needs a real
+   decision on how node references round-trip at all before starting —
+   flagged for the user rather than invented solo, per the "think through
+   the architecture first" instruction below.
 2. Stairs primitive (distance/rise/steps params, generates stacked cubes).
 3. Animation timeline panel (MD2/MD3/skeletal keyframe scrubbing, drag to
    set current frame and see the mesh update), MD3 tag-based multi-part
@@ -493,9 +529,11 @@ There's also a running cross-check against the 3 hand-coded games in
 long-term goal is editor parity with what they already build in code. As
 of 2026-07-25: all three use `ParticleSystemNode` (now basic-editor-
 covered, see above — the remaining gap is the Prefab-tied full editor,
-item 6), 2 of 3 use `RibbonTrailNode`, `TreeSystemNode` and
-`DecalSystemNode` each appear in one. Re-grep `games/*/src/*.{cpp,hpp}`
-for node class names before trusting this table stays current.
+item 6), 2 of 3 use `RibbonTrailNode` (blocked on the cross-node-reference
+design question, item 1 below), `TreeSystemNode` (now editor-covered, see
+above) and `DecalSystemNode` each appear in one. Re-grep
+`games/*/src/*.{cpp,hpp}` for node class names before trusting this table
+stays current.
 
 User's own stated instruction for this editor: **think through the overall
 logic/architecture before bolting on individual features** — batch related

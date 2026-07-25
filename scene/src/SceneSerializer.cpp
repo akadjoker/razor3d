@@ -17,6 +17,7 @@
 #include <scene/OceanNode.hpp>
 #include <scene/MirrorNode.hpp>
 #include <scene/GrassSystemNode.hpp>
+#include <scene/TreeSystemNode.hpp>
 #include <scene/WayPointNode.hpp>
 #include <scene/MorphMeshInstance.hpp>
 #include <scene/MorphAnimation.hpp>
@@ -436,6 +437,38 @@ void SaveNode(Node* node, json& out, Camera3D* activeCamera)
             clumps.push_back(cj);
         }
         out["clumps"] = clumps;
+    }
+    else if (node->get_type() == NT_TREESYSTEM)
+    {
+        TreeSystemNode* trees = static_cast<TreeSystemNode*>(node);
+        out["type"] = "tree_system";
+        out["max_trees"] = trees->max_trees();
+        out["atlas_cols"] = trees->atlas_cols();
+        out["atlas_rows"] = trees->atlas_rows();
+        out["wind_dir"] = {trees->wind_dir().x, trees->wind_dir().y, trees->wind_dir().z};
+        out["wind_strength"] = trees->wind_strength();
+        out["wind_speed"] = trees->wind_speed();
+        out["cutout"] = trees->cutout();
+        out["light_dir"] = {trees->light_dir().x, trees->light_dir().y, trees->light_dir().z};
+        out["light_color"] = {trees->light_color().x, trees->light_color().y, trees->light_color().z};
+        out["ambient"] = trees->ambient();
+        if (trees->texture)
+        {
+            std::string n = assets::AssetManager::instance().nameForTexture(trees->texture);
+            if (!n.empty()) out["texture"] = n;
+        }
+        json treeList = json::array();
+        for (const TreeSystemNode::Tree& t : trees->trees())
+        {
+            json tj;
+            tj["pos"] = {t.pos.x, t.pos.y, t.pos.z};
+            tj["size"] = {t.size.x, t.size.y};
+            tj["color"] = {t.color.x, t.color.y, t.color.z, t.color.w};
+            tj["atlas_col"] = t.atlasCol;
+            tj["atlas_row"] = t.atlasRow;
+            treeList.push_back(tj);
+        }
+        out["trees"] = treeList;
     }
     else if (node->get_type() == NT_PARTICLESYSTEM)
     {
@@ -890,6 +923,36 @@ Node* LoadNode(const json& j, Node* parent, Scene& scene)
             grass->build();
         }
         node = grass;
+    }
+    else if (type == "tree_system")
+    {
+        int maxTrees = j.value("max_trees", 4000);
+        TreeSystemNode* trees = parent->create_child<TreeSystemNode>(name, maxTrees);
+        trees->set_atlas_grid(j.value("atlas_cols", 1), j.value("atlas_rows", 1));
+        trees->set_wind(ReadVec3(j, "wind_dir", Vec3(1.f, 0.f, 0.3f)), j.value("wind_strength", 0.04f),
+                        j.value("wind_speed", 0.8f));
+        trees->set_cutout(j.value("cutout", 0.5f));
+        trees->set_light(ReadVec3(j, "light_dir", Vec3(-0.5f, -1.f, -0.35f)),
+                         ReadVec3(j, "light_color", Vec3(1.f, 1.f, 1.f)), j.value("ambient", 0.4f));
+        if (j.contains("texture"))
+            trees->texture = assets::AssetManager::instance().getTexture(j["texture"].get<std::string>().c_str());
+        if (j.contains("trees") && j["trees"].is_array())
+        {
+            std::vector<TreeSystemNode::Tree> treeList;
+            for (const json& tj : j["trees"])
+            {
+                TreeSystemNode::Tree t;
+                t.pos = ReadVec3(tj, "pos", Vec3(0.f, 0.f, 0.f));
+                t.size = ReadVec2(tj, "size", Vec2(6.f, 8.f));
+                t.color = ReadVec4(tj, "color", Vec4(1.f, 1.f, 1.f, 1.f));
+                t.atlasCol = tj.value("atlas_col", 0);
+                t.atlasRow = tj.value("atlas_row", 0);
+                treeList.push_back(t);
+            }
+            trees->set_trees(treeList);
+            trees->build();
+        }
+        node = trees;
     }
     else if (type == "particle_system")
     {

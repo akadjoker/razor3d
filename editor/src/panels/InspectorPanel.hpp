@@ -21,6 +21,7 @@ private:
     void DrawPrimitiveCreator(class MeshInstance* mesh);
     void DrawTerrainCreator(class TerrainNode* terrain);
     void DrawParticleSystem(class ParticleSystemNode* ps);
+    void DrawTreeSystem(class TreeSystemNode* trees);
     void DrawMesh(class MeshInstance* mesh);
     void DrawMaterial(class MeshInstance* mesh);
     void DrawMeshFlags(class MeshInstance* mesh);

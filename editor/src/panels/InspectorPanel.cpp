@@ -20,6 +20,7 @@
 #include <scene/MorphMeshInstance.hpp>
 #include <scene/TerrainNode.hpp>
 #include <scene/ParticleSystemNode.hpp>
+#include <scene/TreeSystemNode.hpp>
 #include <scene/Behavior.hpp>
 #include <scene/FreeFlyBehavior.hpp>
 #include <scene/OrbitBehavior.hpp>
@@ -837,6 +838,78 @@ void InspectorPanel::DrawGrassSystem(GrassSystemNode* grass)
     }
 }
 
+// Same overall shape as DrawGrassSystem above (both are static-mesh
+// billboard batches with a paint-mode brush) — the one addition is the
+// atlas grid: designed for one texture holding 4+ tree sprites (see
+// TreeSystemNode's own header comment), so both the grid layout and, while
+// painting, which cell new trees sample need their own controls.
+void InspectorPanel::DrawTreeSystem(TreeSystemNode* trees)
+{
+    if (!ImGuiPropertyGrid::Section("Tree System")) return;
+
+    ImGuiPropertyGrid::Begin("tree_grid");
+
+    DrawTextureCombo(m_editor, "Texture", trees->texture);
+
+    int atlasCols = trees->atlas_cols(), atlasRows = trees->atlas_rows();
+    bool atlasChanged = ImGuiPropertyGrid::DragInt("Atlas Cols", &atlasCols, 1.f, 1, 32);
+    atlasChanged |= ImGuiPropertyGrid::DragInt("Atlas Rows", &atlasRows, 1.f, 1, 32);
+    if (atlasChanged) trees->set_atlas_grid(atlasCols, atlasRows);
+
+    Vec3 windDir = trees->wind_dir();
+    ImGuiPropertyGrid::Label("Wind Dir");
+    bool windChanged = ImGui::DragFloat3("##treewinddir", &windDir.x, 0.01f);
+    float windStrength = trees->wind_strength(), windSpeed = trees->wind_speed();
+    windChanged |= ImGuiPropertyGrid::DragFloat("Wind Strength", &windStrength, 0.005f, 0.f, 5.f);
+    windChanged |= ImGuiPropertyGrid::DragFloat("Wind Speed", &windSpeed, 0.05f, 0.f, 20.f);
+    if (windChanged) trees->set_wind(windDir, windStrength, windSpeed);
+
+    float cutout = trees->cutout();
+    if (ImGuiPropertyGrid::DragFloat("Cutout", &cutout, 0.01f, 0.f, 1.f)) trees->set_cutout(cutout);
+
+    ImGuiPropertyGrid::End();
+
+    ImGui::Text("Trees: %d /", (int)trees->trees().size());
+    ImGui::SameLine();
+    int maxTrees = trees->max_trees();
+    ImGui::SetNextItemWidth(80);
+    if (ImGui::DragInt("Max##maxtrees", &maxTrees, 5.f, (int)trees->trees().size(), 200000))
+        trees->set_max_trees(maxTrees);
+    ImGui::SameLine();
+    if (ImGui::Button("Clear")) { trees->clear(); trees->build(); }
+
+    ImGui::Separator();
+
+    bool painting = m_editor->tree_paint_active();
+    if (ImGui::Checkbox("Paint Mode", &painting)) m_editor->set_tree_paint_active(painting);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Hold Left Mouse in the Viewport to scatter trees under the brush");
+
+    if (painting)
+    {
+        ImGui::DragFloat("Brush Radius", &m_editor->tree_brush_radius(), 0.2f, 0.5f, 500.f);
+        ImGui::DragFloat("Density (per tick)", &m_editor->tree_brush_density(), 0.1f, 1.f, 200.f);
+        ImGui::DragFloat("Min Size", &m_editor->tree_brush_min_size(), 0.1f, 0.1f, 200.f);
+        ImGui::DragFloat("Max Size", &m_editor->tree_brush_max_size(), 0.1f, 0.1f, 200.f);
+        if (m_editor->tree_brush_max_size() < m_editor->tree_brush_min_size())
+            m_editor->tree_brush_max_size() = m_editor->tree_brush_min_size();
+
+        bool randomAtlas = m_editor->tree_paint_random_atlas();
+        if (ImGui::Checkbox("Random Atlas Cell", &randomAtlas)) m_editor->tree_paint_random_atlas() = randomAtlas;
+        if (!randomAtlas)
+        {
+            int col = m_editor->tree_paint_atlas_col(), row = m_editor->tree_paint_atlas_row();
+            ImGui::SetNextItemWidth(80);
+            if (ImGui::DragInt("Col##treepaintcol", &col, 1.f, 0, atlasCols - 1))
+                m_editor->tree_paint_atlas_col() = col;
+            ImGui::SameLine();
+            ImGui::SetNextItemWidth(80);
+            if (ImGui::DragInt("Row##treepaintrow", &row, 1.f, 0, atlasRows - 1))
+                m_editor->tree_paint_atlas_row() = row;
+        }
+    }
+}
+
 // Points are stored LOCAL to the node (see WayPointNode.hpp) — displayed/
 // edited here in the same local space, so "Add Point" has to convert the
 // 3D cursor's world position down via the node's inverse world matrix.
@@ -1479,6 +1552,9 @@ void InspectorPanel::OnImGui()
 
     if (ParticleSystemNode* ps = selNode->as<ParticleSystemNode>())
         DrawParticleSystem(ps);
+
+    if (TreeSystemNode* trees = selNode->as<TreeSystemNode>())
+        DrawTreeSystem(trees);
 
     if (MeshInstance* mesh = selNode->as<MeshInstance>())
     {

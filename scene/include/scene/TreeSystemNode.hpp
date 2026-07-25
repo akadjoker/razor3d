@@ -29,6 +29,14 @@ public:
 
     bool is_a(NodeType t) const override { return t == NT_TREESYSTEM || Node3D::is_a(t); }
 
+    struct Tree
+    {
+        Vec3 pos;
+        Vec2 size;
+        Vec4 color;
+        int atlasCol, atlasRow;
+    };
+
     // atlas layout the texture is divided into; default 1x1 (whole texture,
     // no atlas) — call before addTree()/fillArea() so cell indices land
     // where you expect.
@@ -37,17 +45,31 @@ public:
         m_atlasCols = cols > 0 ? cols : 1;
         m_atlasRows = rows > 0 ? rows : 1;
     }
+    int atlas_cols() const { return m_atlasCols; }
+    int atlas_rows() const { return m_atlasRows; }
 
     // atlasCol/atlasRow (0-based, clamped to the grid) pick which cell this
     // tree samples; leave at (0,0) with a 1x1 grid for a plain single texture
     void addTree(const Vec3& pos, const Vec2& size, int atlasCol = 0, int atlasRow = 0,
                 const Vec4& color = Vec4(1, 1, 1, 1));
     // scatters `count` trees in a world-space rect centered on `center`,
-    // each with a random size and a random atlas cell (uniform over the grid)
+    // each with a random size. fixedCol/fixedRow < 0 (the default) picks a
+    // random atlas cell per tree, uniform over the grid — pass a specific
+    // cell instead to scatter one species/variant deliberately (used by
+    // the Viewport's paint brush when "Random Atlas" is unchecked).
     void fillArea(const Vec3& center, float width, float depth, int count, float minSize = 4.f,
-                 float maxSize = 8.f, unsigned seed = 42);
+                 float maxSize = 8.f, unsigned seed = 42, int fixedCol = -1, int fixedRow = -1);
     void build(); // bakes the tree list into the static mesh — call after adding
     void clear();
+
+    const std::vector<Tree>& trees() const { return m_trees; }
+    // wholesale replace (undo/redo, scene load) — caller must call build()
+    // afterward, same as addTree()/fillArea()
+    void set_trees(const std::vector<Tree>& t) { m_trees = t; }
+    int max_trees() const { return m_maxTrees; }
+    // purely a soft cap checked in addTree() — no mesh/buffer is pre-sized
+    // off it, safe to change in place (see GrassSystemNode::set_max_clumps)
+    void set_max_trees(int m) { m_maxTrees = m; }
 
     gl::Texture* texture = nullptr; // non-owning (AssetManager)
 
@@ -83,13 +105,6 @@ protected:
     void _release_gpu() override { m_mesh.release_gpu(); }
 
 private:
-    struct Tree
-    {
-        Vec3 pos;
-        Vec2 size;
-        Vec4 color;
-        int atlasCol, atlasRow;
-    };
     void addQuad(std::vector<MeshVertex>& v, const Vec3& center, const Vec3& right, const Vec3& up,
                 const Vec2& size, const Vec4& color, const Vec2& uvMin, const Vec2& uvMax);
 

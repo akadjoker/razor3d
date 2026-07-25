@@ -174,6 +174,21 @@ void PickNodeRec(Node* node, const Vec3& origin, const Vec3& dir, float& bestT, 
             }
         }
     }
+    else if (TreeSystemNode* ts = node->as<TreeSystemNode>())
+    {
+        // no model matrix applied at draw time either (see draw_trees(),
+        // same shape as GrassSystemNode) — its own transform is a pure
+        // locator, so the pick sphere sits there too
+        if (ts->visible)
+        {
+            float t = RaySphereT(origin, dir, ts->get_global_position(), 0.5f);
+            if (t >= 0.f && t < bestT)
+            {
+                bestT = t;
+                bestNode = node;
+            }
+        }
+    }
     else if (WayPointNode* wp = node->as<WayPointNode>())
     {
         if (wp->visible)
@@ -246,6 +261,24 @@ struct PaintGrassCommand : EditorCommand
     void Undo() override
     {
         node->set_clumps(before);
+        node->build();
+    }
+};
+
+// Undoable tree paint stroke — same shape as PaintGrassCommand above.
+struct PaintTreeCommand : EditorCommand
+{
+    TreeSystemNode* node;
+    std::vector<TreeSystemNode::Tree> before, after;
+
+    void Do() override
+    {
+        node->set_trees(after);
+        node->build();
+    }
+    void Undo() override
+    {
+        node->set_trees(before);
         node->build();
     }
 };
@@ -710,6 +743,11 @@ void ViewportPanel::OnImGui()
                 m_editor->renderer().draw_wire_box(proj * view, psForBounds->get_global_position(),
                                                    Vec3(0.35f, 0.35f, 0.35f), 255, 160, 60);
             }
+            else if (TreeSystemNode* tsForBounds = selNodeForBounds->as<TreeSystemNode>())
+            {
+                m_editor->renderer().draw_wire_box(proj * view, tsForBounds->get_global_position(),
+                                                   Vec3(0.5f, 0.5f, 0.5f), 60, 160, 60);
+            }
             else if (WayPointNode* wpForBounds = selNodeForBounds->as<WayPointNode>())
             {
                 Mat4 worldM = wpForBounds->get_world_matrix();
@@ -919,7 +957,60 @@ void ViewportPanel::OnImGui()
             }
         }
 
-        if (!grassPaintTarget && imageHovered && !overNavCube && ImGui::IsMouseClicked(ImGuiMouseButton_Left) &&
+        // Tree paint tool: same shape as the Grass paint tool above, for a
+        // selected TreeSystemNode while its own Paint Mode is on.
+        TreeSystemNode* treePaintTarget = nullptr;
+        if (m_editor->tree_paint_active())
+            if (Node* sel = m_editor->selected())
+                treePaintTarget = sel->as<TreeSystemNode>();
+
+        if (treePaintTarget && imageHovered && !overNavCube && !ImGui::GetIO().KeyAlt && !ImGuizmo::IsOver() &&
+            !ImGuizmo::IsUsing() && ImGui::IsMouseDown(ImGuiMouseButton_Left))
+        {
+            ImVec2 mouse = ImGui::GetMousePos();
+            Vec3 rayOrigin, rayDir;
+            ScreenToRay(view, proj, mouse.x - imgPos.x, mouse.y - imgPos.y, w, h, rayOrigin, rayDir);
+            Vec3 hitPoint = RaycastWorldHit(m_editor->scene(), rayOrigin, rayDir);
+
+            if (ImGui::IsMouseClicked(ImGuiMouseButton_Left))
+            {
+                m_treeStrokeActive = true;
+                m_treeStrokeBeforeTrees = treePaintTarget->trees();
+                m_treeStrokeLastPos = hitPoint + Vec3(1.e6f, 0.f, 0.f); // force the first tick below
+            }
+
+            float radius = m_editor->tree_brush_radius();
+            if ((hitPoint - m_treeStrokeLastPos).length() > radius * 0.5f)
+            {
+                unsigned seed = (unsigned)(ImGui::GetTime() * 1000.0) ^ (unsigned)(hitPoint.x * 97.f) ^
+                                (unsigned)(hitPoint.z * 131.f);
+                bool randomAtlas = m_editor->tree_paint_random_atlas();
+                treePaintTarget->fillArea(hitPoint, radius * 2.f, radius * 2.f,
+                                          (int)m_editor->tree_brush_density(), m_editor->tree_brush_min_size(),
+                                          m_editor->tree_brush_max_size(), seed,
+                                          randomAtlas ? -1 : m_editor->tree_paint_atlas_col(),
+                                          randomAtlas ? -1 : m_editor->tree_paint_atlas_row());
+                treePaintTarget->build();
+                m_treeStrokeLastPos = hitPoint;
+            }
+        }
+
+        if (m_treeStrokeActive && ImGui::IsMouseReleased(ImGuiMouseButton_Left))
+        {
+            m_treeStrokeActive = false;
+            if (treePaintTarget && treePaintTarget->trees().size() != m_treeStrokeBeforeTrees.size())
+            {
+                PaintTreeCommand* cmd = new PaintTreeCommand();
+                cmd->node = treePaintTarget;
+                cmd->before = m_treeStrokeBeforeTrees;
+                cmd->after = treePaintTarget->trees();
+                // already applied live during the stroke — record without re-applying (see TransformCommand)
+                m_editor->commands().Execute(cmd);
+            }
+        }
+
+        if (!grassPaintTarget && !treePaintTarget && imageHovered && !overNavCube &&
+            ImGui::IsMouseClicked(ImGuiMouseButton_Left) &&
             ImGui::GetIO().KeyShift && !ImGui::GetIO().KeyAlt && !ImGuizmo::IsOver() && !ImGuizmo::IsUsing())
         {
             // Shift+Click moves the 3D cursor (Blender-style) instead of
@@ -930,7 +1021,8 @@ void ViewportPanel::OnImGui()
             ScreenToRay(view, proj, mouse.x - imgPos.x, mouse.y - imgPos.y, w, h, rayOrigin, rayDir);
             m_editor->set_cursor_pos(RaycastWorldHit(m_editor->scene(), rayOrigin, rayDir));
         }
-        else if (!grassPaintTarget && imageHovered && !overNavCube && ImGui::IsMouseClicked(ImGuiMouseButton_Left) &&
+        else if (!grassPaintTarget && !treePaintTarget && imageHovered && !overNavCube &&
+                 ImGui::IsMouseClicked(ImGuiMouseButton_Left) &&
                  !ImGui::GetIO().KeyAlt && !ImGuizmo::IsOver() && !ImGuizmo::IsUsing())
         {
             ImVec2 mouse = ImGui::GetMousePos();

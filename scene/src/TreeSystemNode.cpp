@@ -18,7 +18,7 @@ void TreeSystemNode::addTree(const Vec3& pos, const Vec2& size, int atlasCol, in
 }
 
 void TreeSystemNode::fillArea(const Vec3& center, float w, float d, int count, float mn, float mx,
-                              unsigned seed)
+                              unsigned seed, int fixedCol, int fixedRow)
 {
     std::mt19937 rng(seed);
     std::uniform_real_distribution<float> u(0.f, 1.f);
@@ -26,8 +26,8 @@ void TreeSystemNode::fillArea(const Vec3& center, float w, float d, int count, f
     {
         Vec3 p = center + Vec3((u(rng) - 0.5f) * w, 0.f, (u(rng) - 0.5f) * d);
         float s = mn + u(rng) * (mx - mn);
-        int col = (int)(u(rng) * (float)m_atlasCols);
-        int row = (int)(u(rng) * (float)m_atlasRows);
+        int col = fixedCol >= 0 ? fixedCol : (int)(u(rng) * (float)m_atlasCols);
+        int row = fixedRow >= 0 ? fixedRow : (int)(u(rng) * (float)m_atlasRows);
         addTree(p, Vec2(s * 0.7f, s), col, row);
     }
 }
