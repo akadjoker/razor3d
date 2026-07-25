@@ -20,8 +20,14 @@
 #include <scene/TreeSystemNode.hpp>
 #include <scene/WayPointNode.hpp>
 #include <scene/MorphMeshInstance.hpp>
+#include <scene/SkinnedMeshInstance.hpp>
+#include <scene/SkinnedMesh.hpp>
 #include <scene/MorphAnimation.hpp>
 #include <scene/TerrainNode.hpp>
+#include <scene/TerrainLodNode.hpp>
+#include <scene/InfiniteTerrainNode.hpp>
+#include <scene/TiledTerrainNode.hpp>
+#include <scene/TerrainPagingNode.hpp>
 #include <scene/ParticleSystemNode.hpp>
 #include <scene/FreeFlyBehavior.hpp>
 #include <scene/OrbitBehavior.hpp>
@@ -290,6 +296,95 @@ void SaveNode(Node* node, json& out, Camera3D* activeCamera)
         const std::vector<Material*>& mats = terrain->get_materials();
         if (!mats.empty() && mats[0]) SaveMaterialFields(out["material"], mats[0]);
     }
+    else if (node->get_type() == NT_TERRAINLOD)
+    {
+        TerrainLodNode* lod = static_cast<TerrainLodNode*>(node);
+        out["type"] = "terrain_lod";
+        out["cast_shadow"] = lod->cast_shadow;
+        out["heightmap"] = lod->heightmap_path();
+        out["height_scale"] = lod->height_scale();
+        out["smooth_factor"] = lod->smooth_factor();
+        out["texture_scale"] = lod->texture_scale();
+        out["max_lod"] = lod->max_lod();
+        out["patch_size"] = lod->patch_size();
+        const std::vector<Material*>& mats = lod->get_materials();
+        if (!mats.empty() && mats[0]) SaveMaterialFields(out["material"], mats[0]);
+    }
+    else if (node->get_type() == NT_TILEDTERRAIN)
+    {
+        TiledTerrainNode* tiled = static_cast<TiledTerrainNode*>(node);
+        out["type"] = "tiled_terrain";
+        out["cast_shadow"] = tiled->cast_shadow;
+        out["tiles_in_side"] = tiled->get_tiles_in_side();
+        out["tiles_per_patch"] = tiled->get_tiles_per_patch();
+        out["patch_len"] = tiled->get_patch_len();
+        out["default_tile"] = tiled->get_default_tile();
+        out["map_w"] = tiled->get_map_w();
+        out["map_h"] = tiled->get_map_h();
+        if (tiled->tile_data())
+        {
+            json tileArr = json::array();
+            u32 mw = tiled->get_map_w(), mh = tiled->get_map_h();
+            for (u32 i = 0; i < mw * mh; ++i) tileArr.push_back(tiled->tile_data()[i]);
+            out["tiles"] = tileArr;
+        }
+        const std::vector<Material*>& mats = tiled->get_materials();
+        if (!mats.empty() && mats[0]) SaveMaterialFields(out["material"], mats[0]);
+    }
+    else if (node->get_type() == NT_INFINITETERRAIN)
+    {
+        InfiniteTerrainNode* inf = static_cast<InfiniteTerrainNode*>(node);
+        out["type"] = "infinite_terrain";
+        out["heightmap"] = inf->heightmap_path();
+        out["height_scale"] = inf->height_scale();
+        out["visible_half"] = inf->visible_half();
+        out["verts_per_patch"] = inf->verts_per_patch();
+        out["patch_world"] = inf->patch_world();
+        out["heightmap_world"] = inf->heightmap_world();
+        if (Material* mat = inf->get_material()) SaveMaterialFields(out["material"], mat);
+    }
+    else if (node->get_type() == NT_TERRAINPAGING)
+    {
+        TerrainPagingNode* paging = static_cast<TerrainPagingNode*>(node);
+        out["type"] = "terrain_paging";
+        out["page_size"] = paging->page_size();
+        out["cell_size"] = paging->cell_size();
+        out["load_radius"] = paging->load_radius();
+        out["hold_radius"] = paging->hold_radius();
+        out["prewarm"] = paging->prewarm();
+        out["max_pixel_error"] = paging->max_pixel_error();
+        out["debug_colors"] = paging->debug_colors();
+        out["bounded"] = paging->bounded();
+        if (paging->bounded())
+        {
+            out["extent_min_x"] = paging->extent_min_x();
+            out["extent_min_y"] = paging->extent_min_y();
+            out["extent_max_x"] = paging->extent_max_x();
+            out["extent_max_y"] = paging->extent_max_y();
+        }
+        if (!paging->heightmap_path().empty())
+        {
+            out["heightmap"] = paging->heightmap_path();
+            out["heightmap_min"] = paging->heightmap_min_height();
+            out["heightmap_max"] = paging->heightmap_max_height();
+        }
+        if (paging->diffuse_texture())
+        {
+            std::string n = assets::AssetManager::instance().nameForTexture(paging->diffuse_texture());
+            if (!n.empty()) out["diffuse_texture"] = n;
+        }
+        if (paging->detail_texture())
+        {
+            std::string n = assets::AssetManager::instance().nameForTexture(paging->detail_texture());
+            if (!n.empty()) out["detail_texture"] = n;
+        }
+        out["detail_scale"] = paging->detail_scale();
+        out["fog_enabled"] = paging->fog_enabled();
+        Vec3 fogColor = paging->fog_color();
+        out["fog_color"] = {fogColor.x, fogColor.y, fogColor.z};
+        out["fog_start"] = paging->fog_start();
+        out["fog_end"] = paging->fog_end();
+    }
     else if (node->get_type() == NT_CAMERA3D)
     {
         Camera3D* cam = static_cast<Camera3D*>(node);
@@ -539,6 +634,21 @@ void SaveNode(Node* node, json& out, Camera3D* activeCamera)
             out["atlas_rows"] = ps->atlas_rows();
         }
     }
+    else if (node->get_type() == NT_SKINNEDMESH)
+    {
+        SkinnedMeshInstance* sk = static_cast<SkinnedMeshInstance*>(node);
+        out["type"] = "skinned_mesh";
+        // always asset-backed (no blank/primitive skeletal mesh) — materials
+        // come from the file's own MATS chunk, not user-edited, same "nothing
+        // else to save beyond which asset it is" reasoning as an imported
+        // static/morph mesh above. Attached .anim files are NOT saved here —
+        // they're a property of the shared asset, reapplied by
+        // AssetImporter::LoadProjectAssets() on project open (see
+        // AssetEntry::targetMeshAsset), not of this particular instance.
+        out["asset"] = sk->get_asset_name();
+        const std::string& clip = sk->animation().layer(0).current();
+        if (!clip.empty()) out["current_clip"] = clip;
+    }
     else if (node->get_type() == NT_WAYPOINT)
     {
         WayPointNode* wp = static_cast<WayPointNode*>(node);
@@ -783,6 +893,87 @@ Node* LoadNode(const json& j, Node* parent, Scene& scene)
         if (j.contains("material")) terrain->set_material(LoadMaterialFields(j["material"], scene));
         node = terrain;
     }
+    else if (type == "terrain_lod")
+    {
+        TerrainLodNode* lod = parent->create_child<TerrainLodNode>(name, j.value("max_lod", 4),
+                                                                   j.value("patch_size", 17));
+        lod->cast_shadow = j.value("cast_shadow", true);
+        std::string heightmap = j.value("heightmap", std::string());
+        if (!heightmap.empty())
+        {
+            lod->load_heightmap(heightmap.c_str(), j.value("height_scale", 30.f),
+                                j.value("smooth_factor", 1));
+            lod->set_texture_scale(j.value("texture_scale", 1.f));
+        }
+        if (j.contains("material")) lod->set_material(LoadMaterialFields(j["material"], scene));
+        node = lod;
+    }
+    else if (type == "tiled_terrain")
+    {
+        TiledTerrainNode* tiled = parent->create_child<TiledTerrainNode>(
+            j.value("tiles_in_side", 8), j.value("patch_len", 1.f), j.value("tiles_per_patch", 1),
+            (u8)j.value("default_tile", 0), name);
+        tiled->cast_shadow = j.value("cast_shadow", true);
+        u32 mapW = j.value("map_w", 0u), mapH = j.value("map_h", 0u);
+        if (mapW > 0 && mapH > 0 && j.contains("tiles") && j["tiles"].is_array())
+        {
+            std::vector<u8> data;
+            data.reserve((size_t)mapW * mapH);
+            for (const json& t : j["tiles"]) data.push_back((u8)t.get<int>());
+            if (data.size() == (size_t)mapW * mapH) tiled->load_tilemap(mapW, mapH, data.data());
+        }
+        if (j.contains("material")) tiled->set_material(LoadMaterialFields(j["material"], scene));
+        node = tiled;
+    }
+    else if (type == "infinite_terrain")
+    {
+        InfiniteTerrainNode* inf = parent->create_child<InfiniteTerrainNode>(name);
+        std::string heightmap = j.value("heightmap", std::string());
+        if (!heightmap.empty())
+        {
+            inf->load_base_heightmap(heightmap.c_str(), j.value("height_scale", 100.f));
+            inf->configure(j.value("visible_half", 4), j.value("verts_per_patch", 33),
+                           j.value("patch_world", 64.f), j.value("heightmap_world", 1024.f));
+        }
+        if (j.contains("material")) inf->set_material(LoadMaterialFields(j["material"], scene));
+        node = inf;
+    }
+    else if (type == "terrain_paging")
+    {
+        TerrainPagingNode* paging = parent->create_child<TerrainPagingNode>(name);
+        paging->set_page_size(j.value("page_size", 129));
+        paging->set_cell_size(j.value("cell_size", 256.f));
+        paging->set_load_radius(j.value("load_radius", 500.f));
+        paging->set_hold_radius(j.value("hold_radius", 700.f));
+        paging->set_prewarm(j.value("prewarm", true));
+        paging->set_max_pixel_error(j.value("max_pixel_error", 3.f));
+        paging->set_debug_colors(j.value("debug_colors", false));
+        if (j.value("bounded", false))
+            paging->set_extent(j.value("extent_min_x", 0), j.value("extent_min_y", 0),
+                               j.value("extent_max_x", 0), j.value("extent_max_y", 0));
+        else
+            paging->set_infinite();
+        gl::Texture* diffuse = j.contains("diffuse_texture")
+                                   ? assets::AssetManager::instance().getTexture(
+                                         j["diffuse_texture"].get<std::string>().c_str())
+                                   : nullptr;
+        gl::Texture* detail = j.contains("detail_texture")
+                                  ? assets::AssetManager::instance().getTexture(
+                                        j["detail_texture"].get<std::string>().c_str())
+                                  : nullptr;
+        paging->set_texture(diffuse, detail, j.value("detail_scale", 40.f));
+        // set_heightmap() must run AFTER set_extent()/set_cell_size() above —
+        // its height function closes over the extent/cell size at call time
+        // (see TerrainPagingNode::set_heightmap()'s own comment)
+        if (j.contains("heightmap"))
+            paging->set_heightmap(j["heightmap"].get<std::string>().c_str(), j.value("heightmap_min", 0.f),
+                                  j.value("heightmap_max", 100.f));
+        paging->set_fog(j.value("fog_enabled", false));
+        Vec3 fogColor = ReadVec3(j, "fog_color", Vec3(0.62f, 0.72f, 0.82f));
+        paging->set_fog_color(fogColor.x, fogColor.y, fogColor.z);
+        paging->set_fog_range(j.value("fog_start", 400.f), j.value("fog_end", 1600.f));
+        node = paging;
+    }
     else if (type == "camera")
     {
         Camera3D* cam = CreateCamera(parent, name);
@@ -1017,6 +1208,17 @@ Node* LoadNode(const json& j, Node* parent, Scene& scene)
         // fire a OneShot burst before the node's real position is set).
         node = ps;
     }
+    else if (type == "skinned_mesh")
+    {
+        // CreateAssetSkinnedMeshInstance() returns nullptr if the asset
+        // isn't a resident SkinnedMesh (e.g. missing/renamed import, or
+        // LoadProjectAssets hasn't run yet) — the unified `if (!node)
+        // return nullptr` check further down catches that, same as a
+        // missing plain mesh asset above.
+        SkinnedMeshInstance* sk = CreateAssetSkinnedMeshInstance(parent, name, j.value("asset", std::string()));
+        if (sk && j.contains("current_clip")) sk->animation().play(j["current_clip"].get<std::string>());
+        node = sk;
+    }
     else if (type == "waypoint")
     {
         WayPointNode* wp = parent->create_child<WayPointNode>(name);
@@ -1136,6 +1338,19 @@ MeshInstance* CreateAssetMeshInstance(Node* parent, const std::string& name, con
 
     MeshInstance* inst = parent->create_child<MeshInstance>(name);
     inst->set_mesh(mesh);
+    inst->set_asset_name(assetName);
+    return inst;
+}
+
+SkinnedMeshInstance* CreateAssetSkinnedMeshInstance(Node* parent, const std::string& name,
+                                                    const std::string& assetName)
+{
+    assets::AssetManager& assets = assets::AssetManager::instance();
+    SkinnedMesh* mesh = assets.getSkinnedMesh(assetName.c_str());
+    if (!mesh) return nullptr;
+
+    SkinnedMeshInstance* inst = parent->create_child<SkinnedMeshInstance>(name);
+    inst->set_mesh(mesh); // also seeds inst's materials from the mesh's own MATS chunk
     inst->set_asset_name(assetName);
     return inst;
 }

@@ -475,6 +475,197 @@ reason: `draw_trees()` applies no model matrix (positions are baked
 world-space at paint time), so the node's own transform is a pure locator
 with no mesh AABB to pick against.
 
+Terrain Phase 2-4 (`TerrainLodNode`/`TerrainPagingNode`/`InfiniteTerrainNode`/
+`TiledTerrainNode`) are all done now, in one pass — the user's own framing
+was "create the nodes and properties, build, then review." All four follow
+the established per-type shape (Hierarchy Create entry, dedicated
+`InspectorPanel.cpp` section, `SceneSerializer` save/load); what differs is
+how each one renders and what "blank" means for it:
+
+- **`TerrainLodNode`** (`DrawTerrainLod`) is a `MeshInstance` (pick/
+  highlight free), blank until the Inspector's heightmap+params creator
+  runs `load_heightmap()` (same "picker + Create button" shape as
+  `TerrainNode`'s own creator). Once built, its whole point over plain
+  `TerrainNode` is the height-paint brush: LMB raises, Shift+LMB lowers,
+  Ctrl+LMB smooths, held continuously in the Viewport (not throttled by
+  distance like the Grass/Tree scatter brushes — a sculpt brush needs
+  continuous feedback every frame, strength scaled by dt). One
+  `PaintTerrainLodCommand` per whole stroke, snapshotting the ENTIRE
+  heightmap before/after via new `height_data()`/`set_height_data()`
+  accessors (the node had no way to read or write its height buffer back
+  before this — `modify_height()`/`smooth_area()` mutate `m_heightData`
+  internally with no public accessor). LOD selection needs the current
+  camera fed to it every frame via `set_camera_position()`/
+  `set_camera_forward()`, same contract `InfiniteTerrainNode`/
+  `TerrainPagingNode` also have — see `SceneRenderer::
+  update_terrain_cameras()` below.
+- **`InfiniteTerrainNode`** (`DrawInfiniteTerrain`) is a plain `Node3D` —
+  it self-renders via child `MeshInstance` patches it creates/evicts
+  itself in `_update()`, so (contrary to what this file used to say here)
+  it needed NO `SceneRenderer` extraction at all, only the same per-frame
+  camera-position feed. Blank until the Inspector's heightmap+configure
+  creator runs (`has_terrain()`, new — `m_heights != nullptr`); since it
+  has no `MeshInstance` of its own, pick/highlight is a locator sphere
+  (same convention as Grass/Tree/Particle) and material assignment gets
+  its own small "Create Material" + diffuse/detail/detail-scale block
+  (there's no generic `DrawMaterial` to fall back on for a non-
+  `MeshInstance` node).
+- **`TerrainPagingNode`** (`DrawTerrainPaging`), also a `Node3D`, turned out
+  to be the same story as `InfiniteTerrainNode` for its default (non-
+  splat) mode: `build_page()` already creates a genuine child `MeshInstance`
+  with a normal `Material` when `m_layerCount == 0` — this file previously
+  assumed BOTH paging and infinite terrain needed a real `SceneRenderer`
+  extraction before rendering in the editor at all; that was only ever
+  true for SPLAT mode (`set_layer()`), which draws via `draw_paged_terrain()`
+  reading a `m_pagedTerrains` list that only `render()`'s own screen path
+  ever populated — exactly the established "editor panels get nothing for
+  free" gotcha, just one level removed (the DRAW call already existed and
+  was already wired into `draw_view()`; only the COLLECTION was missing).
+  Splat layers are still explicitly out of scope (see item 6b below); the
+  Inspector covers extent (bounded/infinite), paging params (page size,
+  cell size, load/hold radius, prewarm, max pixel error, debug colors),
+  heightmap (path + min/max height, applied via an explicit "Apply
+  Heightmap" button since `set_heightmap()`'s height function closes over
+  the extent/cell size AT CALL TIME — it must run after `set_extent()`/
+  `set_cell_size()`, both in the Inspector and in `SceneSerializer::
+  LoadNode`), diffuse/detail texture, and fog. No blank/Create gate at all
+  — a fresh node already streams flat pages once it has a `Material`.
+- **`TiledTerrainNode`** (`DrawTiledTerrain`) is a `MeshInstance` again
+  (pick/highlight free). `tilesInSide`/`tilesPerPatch`/`patchLen`/
+  `defaultTile` are all constructor-only params with no setters, so its
+  blank-state Create button does a full recreate-in-place — same shape as
+  `DrawGrassSystem`'s blade-type switch, including the same dangling-
+  selection hazard: **`InspectorPanel::OnImGui()`'s dispatch needs the
+  identical "bail out if `m_editor->selected() != selNode`" guard right
+  after calling `DrawTiledTerrain`**, or the subsequent `as<MeshInstance>()`
+  dispatch call for `DrawMesh`/`DrawMaterial` runs on a freed pointer —
+  this was caught in review before shipping, not after. Once built, a
+  tile painter: a hashed-color palette (golden-ratio hue spacing, since no
+  real atlas thumbnail extraction exists to show actual sprite previews)
+  to pick the paint ID, and a canvas-based grid (`ImDrawList` rects, NOT
+  one `ImGui::Button` per cell — a map above a few dozen cells per side
+  would mean thousands of actual widgets) painted by click-drag via new
+  `get_tile()`/`set_tile()` accessors (the node had no way to read or
+  write individual cells before this either, only whole-map
+  `load_tilemap()`).
+
+`SceneRenderer::update_terrain_cameras(scene, camPos, camFwd, fovyDeg,
+viewportH)` is the new shared per-frame hook, called once each from
+`ViewportPanel`/`GamePanel` right before their own `draw_shadow_views()`
+call (same timing as `capture_water_and_mirrors()` — must run BEFORE
+`draw_view()`/`draw_view_post()` for this view, not after like
+`draw_scene_effects()`). It walks the whole scene tree once and: feeds
+`TerrainLodNode` its camera position+forward, `InfiniteTerrainNode` its
+camera position, `TerrainPagingNode` its camera position AND
+`set_lod_camera()` (the de Boer LOD formula needs fovy+viewport height),
+AND repopulates `m_pagedTerrains` (see the `TerrainPagingNode` bullet
+above). Unlike every other per-view wrapper in this file, this one isn't
+wrapping something `render()`'s own screen path does automatically either
+— every demo using one of these node types calls `set_camera_position()`
+etc. itself (see `demos/terrain_lod`, `terrain_infinite`,
+`terrain_paging`), so this is pure editor convenience, not a gap in
+`render()`.
+
+Animation scrub bar + full skeletal (`SkinnedMeshInstance`) editor
+integration are both done now, in one pass (user's own framing: "vamos
+animation Scrubbar Skeletal"). Two upfront decisions shaped the scope —
+asked rather than guessed, since both materially changed the work: the
+scrub bar lives in a **new dedicated `AnimationPanel`** (not an inline
+Inspector slider), and skeletal-vs-static import detection is **auto-
+detected by peeking the file** (not an explicit "Import as Skeletal"
+action).
+
+- **Scrub/seek is a real engine addition on both animation systems**, not
+  UI-only — neither `MorphAnimator` nor `AnimationLayer` had any way to
+  set an exact time before this, only `play()`/crossfade (time only ever
+  reset to 0 or advanced by `update(dt)`). Both gained `seek(t)` (drops
+  any in-progress crossfade first — a scrub bar wants "this exact pose,"
+  not a partial blend) and `time()`; `MorphMeshInstance` additionally
+  gained `animation_enabled()`/`set_animation_enabled()` (mirroring
+  `SkinnedMeshInstance`, which already had the setter) so Pause actually
+  freezes automatic playback instead of the next frame's `dt` advance
+  immediately overwriting a scrub position. `SkinnedMeshInstance::seek()`
+  seeks layer 0 (the common single-layer case, same convenience
+  precedent as `AnimationPlayer::play()`) and forces an immediate re-
+  evaluation (`dt=0` update + skeleton evaluate) so dragging the scrub
+  head shows the pose right away. `AnimationPlayer` also gained
+  `layer_time(i)`/`layer_duration(i)` — const-safe queries that don't
+  accidentally grow `m_layers` just to read a value, since `layer(i)`
+  itself creates layers on demand.
+- **`AnimationPanel`** (new panel, docked bottom tabbed with Console/
+  Assets — `editor/src/panels/AnimationPanel.{hpp,cpp}`) shows Play/Pause
+  + a time slider for whichever animated node is currently selected.
+  Dispatches on `dynamic_cast<MorphMeshInstance*>` first (the established
+  "no own NodeType" gotcha — `as<T>()` isn't safe for it), falling back to
+  `as<SkinnedMeshInstance>()` (which DOES have its own `NT_SKINNEDMESH`,
+  no gotcha there). Reads clip duration from `MorphClip::first/last/fps`
+  for morph, `AnimationLayer::duration()` for skeletal.
+- **`SkinnedMeshInstance` editor integration was a much bigger gap than
+  morph** — before this pass it had zero editor presence at all: no
+  Hierarchy create path, no Inspector section, no `SceneSerializer`
+  branch, no import routing, and (a real bug independent of any of that)
+  it never even rendered or cast shadows in the editor viewport —
+  `m_skinnedMeshes` was only ever populated inside `SceneRenderer::
+  render()`'s screen path; `draw_shadow_views()`/`draw_view()` (what
+  `ViewportPanel`/`GamePanel` actually call) only ever READ that list,
+  same "render()-only" gotcha shape as lights/water/mirrors, just not
+  previously caught for this node type. Fixed by
+  `SceneRenderer::update_skinned_meshes()`, called once per view from both
+  panels right before `draw_shadow_views()` (same position as
+  `update_lights()`). Viewport pick/highlight uses the shared
+  `SkinnedMesh::mesh().bounds()` — the CPU-side BIND-POSE geometry (GPU
+  skinning never touches it) — transformed by the instance's world
+  matrix; an approximation that doesn't track the live animated pose, but
+  far better sized across wildly different character scales than a fixed
+  locator sphere.
+- **Import auto-detection**: `.h3d`/`.b3d`/`.ms3d` can be EITHER static or
+  skeletal (identical magic bytes — telling them apart needs an actual
+  chunk-content parse); `AssetImporter::LoadMeshAsset()` now tries
+  `AssetManager::loadSkinnedMesh()` first for these three extensions
+  (plus `.gltf`/`.glb`/`.iqm`, which are skeletal-only, no static
+  fallback), falling back to the static loader on failure. Its signature
+  changed from returning `Mesh*` to `bool` with `Mesh*&`/`SkinnedMesh*&`
+  out-params (this codebase's own no-`std::pair` convention) since a
+  single asset name now resolves to exactly one of two SEPARATE
+  AssetManager registries (`getMesh()` vs `getSkinnedMesh()`), never both.
+  **Known trade-off, not fixed this pass**: trying the skeletal loader
+  first means every ordinary static `.h3d` import (the common case in
+  this codebase — `city.h3d`, `sinbad.h3d`, etc.) now pays one extra
+  full parse-and-discard (`SkinnedMesh::load()` reads the whole file
+  before discovering `m_skeleton.empty()`) plus an expected-failure
+  `Log::Error` line. A cheap chunk-HEADER-only sniff (walk `(id,
+  length)` pairs checking for a SKEL tag, skipping payload via seek,
+  no vertex parsing) would avoid both, but wasn't implemented — flagged
+  as a follow-up rather than rushed, since getting the chunk-walk subtly
+  wrong would be worse than the noise it's fixing.
+- **`.anim` files need a target mesh, decided per-instance, not at
+  import time** — `AssetManager::loadAnimation(meshAssetName, path)`
+  merges clips into a SHARED `SkinnedMesh`'s own clip list, keyed by the
+  MESH's asset name, not tied to any one `SkinnedMeshInstance`. Rather
+  than guess which mesh a `.anim` file targets at import time (genuinely
+  ambiguous — same shape as the RibbonTrail cross-node-reference question
+  flagged earlier), the Inspector's new "Attach Animation" action sets
+  `AssetEntry::targetMeshAsset` (new field, persisted in `project.json`)
+  the first time a user explicitly attaches one to a specific instance's
+  mesh asset. `AssetImporter::LoadProjectAssets()` then reapplies every
+  `.anim`→mesh association automatically on project open, in a SECOND
+  pass after every mesh asset is already loaded (an anim file is
+  meaningless before its target mesh is resident). This keeps
+  `SceneSerializer` itself clean of any Project-level dependency — the
+  scene file only ever needs the mesh's own asset name (already-
+  established `get_asset_name()`/`"asset"` field mechanism, mirrored onto
+  `SkinnedMeshInstance` since it didn't have one before), never a raw
+  animation path.
+- `SkinnedMeshInstance`'s `SceneSerializer` save/load
+  (`"skinned_mesh"` type) only persists the asset name + current clip
+  name — same "materials come from the file itself, nothing else to
+  save" reasoning `NT_MESHINSTANCE`'s own imported-asset branch already
+  uses. Cloning now works correctly for it (via the same JSON-round-trip
+  `CloneNode` every other type gets) — before this pass, duplicating a
+  `SkinnedMeshInstance` would have silently produced an empty `Node3D`,
+  same class of bug as the LensFlare/Billboard gap already hit and fixed
+  once each.
+
 Not started yet, per the user's own longer wishlist (roughly Phase B
 onward, not yet re-confirmed in this priority order — ask before assuming
 sequencing):
@@ -487,21 +678,15 @@ sequencing):
    flagged for the user rather than invented solo, per the "think through
    the architecture first" instruction below.
 2. Stairs primitive (distance/rise/steps params, generates stacked cubes).
-3. Animation timeline panel (MD2/MD3/skeletal keyframe scrubbing, drag to
-   set current frame and see the mesh update), MD3 tag-based multi-part
-   assembly, skeleton bone/joint editing.
-4. Terrain Phase 2 (`TerrainLodNode`) — real height-paint brushes
-   (`modify_height()`/`smooth_area()` already exist engine-side), but
-   needs per-frame `set_camera_position()`/`set_camera_forward()` wiring
-   into `ViewportPanel`/`GamePanel` first (LOD depends on it) — the same
-   "editor panels get nothing for free" shape as `update_lights()` etc.
-   Terrain Phase 3+ (`TerrainPagingNode` — paging + texture splatting,
-   `InfiniteTerrainNode` — procedural infinite tiling, `TiledTerrainNode` —
-   tile-atlas painting) are bigger still: neither `TerrainPagingNode` nor
-   `InfiniteTerrainNode` is a `MeshInstance`, so BOTH need a real
-   `SceneRenderer` extraction (their own `render_pages()`/patch-draw calls
-   wired into `draw_scene_effects()` or a sibling) before they'd render in
-   the editor at all — not started, not even scoped in detail yet.
+3. ~~Animation timeline panel (MD2/MD3/skeletal keyframe scrubbing)~~ —
+   DONE, see the dedicated section below (`AnimationPanel`). MD3 tag-based
+   multi-part assembly and skeleton bone/joint editing are still not
+   started — no design work done on either yet.
+4. ~~Terrain Phase 2-4~~ — DONE, see the dedicated section below. The one
+   piece still deliberately out of scope is `TerrainPagingNode`'s splat
+   texture-layer blending (`set_layer()`/`set_blend_function()`), which
+   needs its own multi-layer blend-map UI — tracked as its own item now
+   (6b, next to the Particle affector-list deferral it mirrors).
 5. Prefabs system — doesn't exist at all yet; touches `Project`,
    `SceneSerializer`, Assets panel, and Hierarchy. User's own framing: a
    particle emitter (or similar) needs to be authorable as a prefab
@@ -511,9 +696,34 @@ sequencing):
    the generic `ParticleAffector` list (Vortex/Attractor/Turbulence/
    ColorOverLifetime/SizeOverLifetime) also still belongs here, not in the
    basic `DrawParticleSystem` section that now exists).
-7. `AssetsPanel` thumbnails (currently icon-only; Lumos's
-   `Editor/Source/ResourcePanel.h/.cpp` has a thumbnail-cache reference if
-   picked back up).
+6b. `TerrainPagingNode` splat texture layers (`set_layer()`/
+    `set_blend_function()`) — mirrors item 6's deferral shape exactly:
+    needs a real multi-layer blend-map UI (which texture per layer, per-
+    layer world-size tiling, and some way to author/preview the blend
+    function that currently only takes a C++ lambda). The non-splat
+    (single diffuse+detail) mode is already fully editor-integrated, see
+    the Terrain section below — `m_pagedTerrains` (what
+    `draw_paged_terrain()` actually reads) is now kept populated for
+    editor panels too by `SceneRenderer::update_terrain_cameras()`, so
+    wiring up splat mode is UI work from here, not another render-path
+    extraction.
+7. `AssetsPanel` REAL thumbnails (actual mesh/anim preview rendering) —
+   still not started; Lumos's `Editor/Source/ResourcePanel.h/.cpp` has a
+   thumbnail-cache reference if picked back up. What DOES now exist (a
+   quick, separate fix — user's own framing: "colors/extension text on the
+   icon" makes more sense than nothing until real thumbnails happen):
+   `DrawEntryIcon()` in `AssetsPanel.cpp` draws a per-extension-colored
+   square + the uppercase extension text (List/Grid; text only at grid-
+   tile scale, ≥28px — a list row has no room for it, color alone carries
+   the distinction there) instead of one generic `ICON_MDI_CUBE_OUTLINE`
+   for every non-texture asset. Colors are curated per known format (see
+   `ExtColor()`), not hashed, so related formats read as related (e.g.
+   MD2/MD3 share a red family, GLTF/GLB/IQM — always-skeletal per the
+   Animation section above — share green); unrecognized future extensions
+   fall back to a golden-ratio HSV hash, same technique as the
+   `TiledTerrain` tile palette. `DrawDetails()`'s "Type" column also
+   switched from a generic Texture/Mesh bucket (which mis-labeled `.anim`
+   files as "Mesh") to the real extension.
 8. `receive_shadow` per-`MeshInstance` (parallel to the already-shipped
    `cast_shadow`) — needs shader-level work (a per-instance uniform/
    attribute), bigger than `cast_shadow`'s pure collection-side filter.
@@ -523,6 +733,11 @@ sequencing):
     own framing (2026-07-25): Unity-2D style, NOT a separate flat sprite
     renderer — 2D content still goes through the 3D pipeline with real
     depth, ordered via layers rather than a parallel 2D-only render path.
+    The Hierarchy's old "2D" Create submenu (just a bare Plane primitive,
+    no sprite/billboard/layer semantics — user's own reaction: "isso não
+    faz sentido nenhum") was folded into "3D" instead of left as a
+    misleading placeholder implying support that doesn't exist yet — pure
+    menu cleanup, no design work, doesn't count toward this item.
 
 There's also a running cross-check against the 3 hand-coded games in
 `games/` (`zekeonyoursix`, `hoverjet`, `urbantactics`) — the user's stated

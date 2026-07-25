@@ -42,6 +42,16 @@ public:
     // frame range available to clip authoring in the Inspector (0-based, inclusive)
     int frame_count() const { return m_keyframes.frame_count(); }
 
+    // Scrub bar support (Animation panel): seek() re-blends immediately so
+    // dragging the scrub head shows the pose right away instead of waiting
+    // for the next _update(dt); set_animation_enabled(false) freezes
+    // automatic playback so scrubbing isn't immediately overwritten by the
+    // next frame's dt advance, same idea as SkinnedMeshInstance's own flag.
+    void seek(float t);
+    float time() const { return m_animator.time(); }
+    void set_animation_enabled(bool on) { m_animate = on; }
+    bool animation_enabled() const { return m_animate; }
+
     // local transform (this instance's model space) of a tag by name.
     // Identity (and false) if the tag doesn't exist or this mesh has none.
     bool get_tag_transform(const char* tagName, Mat4& out) const;
@@ -53,4 +63,5 @@ private:
     MorphTags m_tags;
     MorphAnimator m_animator;
     std::vector<MeshVertex> m_work; // scratch buffer re-blended each frame
+    bool m_animate = true;
 };

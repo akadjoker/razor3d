@@ -7,12 +7,54 @@
 #include <scene/AssetManager.hpp>
 #include <coregl/gl_texture.hpp>
 #include <algorithm>
+#include <filesystem>
+#include <cctype>
 
 namespace
 {
+// Uppercase extension without the dot ("obj" -> "OBJ") — real thumbnails
+// don't exist for anything but textures (no mesh/anim preview rendering),
+// so this is the "what kind of file is this" signal in every non-texture
+// icon/Details row instead.
+std::string ExtLabel(const std::string& path)
+{
+    std::string ext = std::filesystem::path(path).extension().string();
+    if (!ext.empty() && ext[0] == '.') ext.erase(0, 1);
+    std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char c) { return (char)toupper(c); });
+    return ext;
+}
+
+// Curated colors for the formats this editor actually imports (see
+// AssetImporter::IsSupportedMeshFile/IsAnimationFile) — deliberately
+// chosen, not hashed, so related formats read as related (the two morph
+// formats share a hue family, same for the three skeletal-capable ones
+// that also have a static fallback). Anything unrecognized (future
+// formats) falls back to a golden-ratio hash, same technique as
+// InspectorPanel's TiledTerrain tile palette.
+ImU32 ExtColor(const std::string& extUpper)
+{
+    if (extUpper == "H3D") return IM_COL32(90, 140, 220, 255);   // native format — house blue
+    if (extUpper == "OBJ") return IM_COL32(210, 150, 60, 255);   // orange
+    if (extUpper == "3DS") return IM_COL32(180, 110, 210, 255);  // purple
+    if (extUpper == "B3D") return IM_COL32(90, 170, 150, 255);   // teal (static or skeletal, see AssetImporter)
+    if (extUpper == "MS3D") return IM_COL32(150, 170, 90, 255);  // olive (static or skeletal)
+    if (extUpper == "GLTF" || extUpper == "GLB") return IM_COL32(90, 190, 130, 255); // green — always skeletal
+    if (extUpper == "IQM") return IM_COL32(90, 190, 130, 255);   // same family — always skeletal
+    if (extUpper == "MD2" || extUpper == "MD3") return IM_COL32(210, 90, 120, 255); // morph formats — red family
+    if (extUpper == "ANIM") return IM_COL32(220, 180, 60, 255);  // clip data, not geometry — stands apart, gold
+
+    gl::u32 h = 2166136261u; // FNV-1a
+    for (char c : extUpper) h = (h ^ (gl::u32)c) * 16777619u;
+    float hue = fmodf((float)h * 2.3283064e-10f, 1.f); // h / 2^32, spread via golden-ratio-ish hashing already
+    float r, g, b;
+    ImGui::ColorConvertHSVtoRGB(hue, 0.45f, 0.75f, r, g, b);
+    return IM_COL32((int)(r * 255), (int)(g * 255), (int)(b * 255), 255);
+}
+
 // Selectable's own icon param only takes a texture ID, not a fallback glyph
-// — draw whichever's available (thumbnail for textures, a generic mesh icon
-// otherwise) as a fixed-size image/text pair ahead of the row/tile label.
+// — draw whichever's available (real thumbnail for textures; an
+// extension-colored square + label for everything else, since there's no
+// mesh/anim preview rendering to draw a real thumbnail from).
 void DrawEntryIcon(const AssetEntry& entry, float size)
 {
     if (IsSupportedTextureFile(entry.relativePath))
@@ -24,10 +66,28 @@ void DrawEntryIcon(const AssetEntry& entry, float size)
             return;
         }
     }
+
+    std::string ext = ExtLabel(entry.relativePath);
     ImVec2 cursor = ImGui::GetCursorScreenPos();
     ImGui::Dummy(ImVec2(size, size));
-    ImGui::GetWindowDrawList()->AddText(ImVec2(cursor.x, cursor.y + size * 0.15f),
-                                        ImGui::GetColorU32(ImGuiCol_Text), ICON_MDI_CUBE_OUTLINE);
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(cursor, ImVec2(cursor.x + size, cursor.y + size), ExtColor(ext), size * 0.15f);
+
+    // the label only reads at grid-tile scale (~56px) — at list-row scale
+    // (~16-20px) there's no room for text, the color alone still carries
+    // the at-a-glance distinction between file types there
+    if (size >= 28.f && !ext.empty())
+    {
+        ImVec2 textSize = ImGui::CalcTextSize(ext.c_str());
+        ImVec2 textPos(cursor.x + (size - textSize.x) * 0.5f, cursor.y + (size - textSize.y) * 0.5f);
+        dl->AddText(ImVec2(textPos.x + 1, textPos.y + 1), IM_COL32(0, 0, 0, 160), ext.c_str());
+        dl->AddText(textPos, IM_COL32(255, 255, 255, 255), ext.c_str());
+    }
+    else
+    {
+        dl->AddText(ImVec2(cursor.x + size * 0.15f, cursor.y + size * 0.1f), IM_COL32(255, 255, 255, 230),
+                   ICON_MDI_CUBE_OUTLINE);
+    }
 }
 
 // hand-drawn instead of an icon-font glyph — the vendored MDI subset turned
@@ -358,7 +418,7 @@ void AssetsPanel::DrawDetails(const FolderContents& contents)
         DrawAssetContextMenu(m_editor, entry);
 
         ImGui::TableSetColumnIndex(1);
-        ImGui::TextUnformatted(IsSupportedTextureFile(entry.relativePath) ? "Texture" : "Mesh");
+        ImGui::TextUnformatted(ExtLabel(entry.relativePath).c_str());
 
         ImGui::TableSetColumnIndex(2);
         ImGui::TextUnformatted(entry.relativePath.c_str());

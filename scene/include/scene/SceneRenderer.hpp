@@ -360,6 +360,16 @@ public:
     // for this view, it's the more expensive half of this call.
     void update_lights(Scene& scene, bool shadows = true);
 
+    // Same "render()-only" gotcha, for SkinnedMeshInstance: both
+    // draw_shadow_views() above AND draw_view() itself read m_skinnedMeshes
+    // (for shadow casting and the main skinned draw pass respectively),
+    // but only render()'s own screen path ever populated it before this —
+    // a draw_view()/draw_shadow_views() caller outside render() got an
+    // empty list forever, so every skinned character was silently invisible
+    // in the editor (both its shadow AND its own mesh). Call once per view,
+    // before draw_shadow_views() (same position as update_lights() above).
+    void update_skinned_meshes(Scene& scene);
+
     // Per-LightNode marker (from the last update_lights() call), drawn
     // after draw_view() like draw_wire_box: a point light gets 3 range
     // circles (XY/XZ/YZ, Unity-style — cheaper and clearer than a full
@@ -407,6 +417,31 @@ public:
     // water/mirror surfaces sample stale/empty reflection textures.
     void draw_scene_effects(Scene& scene, const Mat4& view, const Mat4& proj, const Vec3& cameraPos,
                             Camera3D& camera);
+
+    // TerrainLodNode/InfiniteTerrainNode/TerrainPagingNode each need the
+    // current camera fed to them explicitly every frame (before
+    // Scene::update()) to drive their own LOD/streaming — unlike
+    // everything else in this file, render()'s own screen path doesn't do
+    // this either (every demo that uses one of these calls
+    // set_camera_position()/set_camera_forward()/set_lod_camera() itself,
+    // see demos/terrain_lod, terrain_infinite, terrain_paging), so this
+    // isn't wrapping an existing render()-only behavior for THAT part —
+    // it's purely a convenience so ViewportPanel/GamePanel don't each
+    // duplicate the same scene walk.
+    //
+    // It ALSO repopulates m_pagedTerrains (normally only done inside
+    // render()'s own screen path, right before its draw_view() call) —
+    // draw_view() itself already calls draw_paged_terrain() for any
+    // splat-mode TerrainPagingNode found there (see draw_paged_terrain()'s
+    // call site), but a draw_view()/draw_view_post() caller outside
+    // render() never repopulates the list it reads from, so splat terrain
+    // was silently invisible in the editor same as every other secondary
+    // effect before its own wrapper existed. Must run BEFORE the caller's
+    // draw_view()/draw_view_post() for this view, same timing requirement
+    // as capture_water_and_mirrors() — draw_scene_effects() runs AFTER and
+    // is too late for this one.
+    void update_terrain_cameras(Scene& scene, const Vec3& camPos, const Vec3& camFwd, float fovyDeg,
+                                int viewportH);
 
 private:
     // Reads m_hdrColor (the main pass must already have rendered into

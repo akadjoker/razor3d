@@ -18,6 +18,11 @@
 #include <scene/GrassSystemNode.hpp>
 #include <scene/WayPointNode.hpp>
 #include <scene/TerrainNode.hpp>
+#include <scene/TerrainLodNode.hpp>
+#include <scene/InfiniteTerrainNode.hpp>
+#include <scene/TiledTerrainNode.hpp>
+#include <scene/TerrainPagingNode.hpp>
+#include <scene/SkinnedMeshInstance.hpp>
 #include <scene/ParticleSystemNode.hpp>
 #include <scene/TreeSystemNode.hpp>
 
@@ -201,13 +206,50 @@ void HierarchyPanel::DrawCreateMenu(Node* parent)
         }
         if (ImGui::IsItemHovered())
             ImGui::SetTooltip("Blank — pick a texture in the Inspector, then use Paint mode to scatter trees");
+        if (ImGui::MenuItem("Terrain (LOD)"))
+        {
+            m_pendingCreateParent = parent;
+            m_pendingCreatePrimitive = -17;
+        }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Blank — pick a heightmap in the Inspector; camera-distance LOD + height-paint brush");
+        if (ImGui::MenuItem("Terrain (Infinite)"))
+        {
+            m_pendingCreateParent = parent;
+            m_pendingCreatePrimitive = -18;
+        }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Blank — pick a tileable heightmap in the Inspector; tiles endlessly around the camera");
+        if (ImGui::MenuItem("Terrain (Tiled)"))
+        {
+            m_pendingCreateParent = parent;
+            m_pendingCreatePrimitive = -19;
+        }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Blank — set map size + atlas in the Inspector, then paint tile IDs");
+        if (ImGui::MenuItem("Terrain (Paging)"))
+        {
+            m_pendingCreateParent = parent;
+            m_pendingCreatePrimitive = -20;
+        }
+        if (ImGui::IsItemHovered())
+            ImGui::SetTooltip("Blank — pick a heightmap + extent in the Inspector; streams pages around the camera");
         ImGui::EndMenu();
     }
 
-    static const PrimitiveType k3DPrimitives[] = {PrimitiveType::Cube,    PrimitiveType::Sphere,
-                                                  PrimitiveType::Cylinder, PrimitiveType::Cone,
-                                                  PrimitiveType::Capsule, PrimitiveType::Torus};
-    static const char* k3DLabels[] = {"Cube", "Sphere", "Cylinder", "Cone", "Capsule", "Torus"};
+    // "2D" used to be its own menu here with just Plane in it — a
+    // placeholder category name implying 2D-specific behavior (sprite/
+    // billboard semantics, layering) that plain Plane doesn't have at all.
+    // Real 2D support is a whole separate design effort (Unity-2D style:
+    // depth+layers through this same 3D pipeline, not a flat sprite
+    // renderer — see CLAUDE.md), explicitly saved for last and not started.
+    // Folded Plane into 3D so the menu stops implying support that isn't
+    // there yet.
+    static const PrimitiveType k3DPrimitives[] = {PrimitiveType::Cube,     PrimitiveType::Sphere,
+                                                  PrimitiveType::Plane,   PrimitiveType::Cylinder,
+                                                  PrimitiveType::Cone,    PrimitiveType::Capsule,
+                                                  PrimitiveType::Torus};
+    static const char* k3DLabels[] = {"Cube", "Sphere", "Plane", "Cylinder", "Cone", "Capsule", "Torus"};
     if (ImGui::BeginMenu("3D"))
     {
         for (size_t i = 0; i < sizeof(k3DPrimitives) / sizeof(k3DPrimitives[0]); ++i)
@@ -217,16 +259,6 @@ void HierarchyPanel::DrawCreateMenu(Node* parent)
                 m_pendingCreateParent = parent;
                 m_pendingCreatePrimitive = (int)k3DPrimitives[i];
             }
-        }
-        ImGui::EndMenu();
-    }
-
-    if (ImGui::BeginMenu("2D"))
-    {
-        if (ImGui::MenuItem("Plane"))
-        {
-            m_pendingCreateParent = parent;
-            m_pendingCreatePrimitive = (int)PrimitiveType::Plane;
         }
         ImGui::EndMenu();
     }
@@ -268,7 +300,12 @@ static const char* NodeIcon(Node* node, bool hasChildren, bool open)
         case NT_OCEAN: return ICON_MDI_WAVES;
         case NT_MIRROR: return ICON_MDI_REFLECT_HORIZONTAL;
         case NT_GRASSSYSTEM: return ICON_MDI_SPROUT;
-        case NT_TERRAIN: return ICON_MDI_TERRAIN;
+        case NT_TERRAIN:
+        case NT_TERRAINLOD: return ICON_MDI_TERRAIN;
+        case NT_TILEDTERRAIN: return ICON_MDI_GRID;
+        case NT_TERRAINPAGING: return ICON_MDI_LAYERS;
+        case NT_SKINNEDMESH: return ICON_MDI_RUN;
+        case NT_INFINITETERRAIN: return ICON_MDI_MAP;
         case NT_PARTICLESYSTEM: return ICON_MDI_FIREWORK;
         case NT_TREESYSTEM: return ICON_MDI_PINE_TREE;
         case NT_WAYPOINT: return ICON_MDI_MAP_MARKER_PATH;
@@ -479,13 +516,27 @@ void HierarchyPanel::OnImGui()
         }
         else if (primitive == -3)
         {
+            // the asset registries (Mesh vs SkinnedMesh) are separate and a
+            // name is never in both — try the static/morph path first (the
+            // common case), fall back to skeletal (see AssetImporter::
+            // IsSkeletalCandidateFile for why .h3d/.b3d/.ms3d can be either)
             MeshInstance* mi = CreateAssetMeshInstance(parent, assetName, assetName);
             if (mi)
             {
                 mi->set_position(cursor.x, cursor.y, cursor.z);
                 parent->remove_child(mi); // re-attached by CreateNodeCommand::Do() below, undoably
+                node = mi;
             }
-            node = mi;
+            else
+            {
+                SkinnedMeshInstance* sk = CreateAssetSkinnedMeshInstance(parent, assetName, assetName);
+                if (sk)
+                {
+                    sk->set_position(cursor.x, cursor.y, cursor.z);
+                    parent->remove_child(sk); // re-attached by CreateNodeCommand::Do() below, undoably
+                }
+                node = sk;
+            }
         }
         else if (primitive == -4)
         {
@@ -625,6 +676,38 @@ void HierarchyPanel::OnImGui()
             trees->addTree(cursor, Vec2(4.2f, 6.f));
             trees->build();
             node = trees;
+        }
+        else if (primitive == -17)
+        {
+            // blank — no mesh until the Inspector's heightmap/dims picker
+            // "Create" is used, same shape as TerrainNode above
+            TerrainLodNode* lod = new TerrainLodNode("TerrainLod");
+            lod->set_position(cursor.x, cursor.y, cursor.z);
+            node = lod;
+        }
+        else if (primitive == -18)
+        {
+            // blank — no base heightmap until the Inspector's picker
+            // "Create" is used
+            InfiniteTerrainNode* inf = new InfiniteTerrainNode("InfiniteTerrain");
+            inf->set_position(cursor.x, cursor.y, cursor.z);
+            node = inf;
+        }
+        else if (primitive == -19)
+        {
+            // blank — no tilemap until the Inspector's size/atlas picker
+            // "Create" is used
+            TiledTerrainNode* tiled = new TiledTerrainNode(8, 1.f, 1, 0, "TiledTerrain");
+            tiled->set_position(cursor.x, cursor.y, cursor.z);
+            node = tiled;
+        }
+        else if (primitive == -20)
+        {
+            // blank — no heightmap/extent until the Inspector's picker
+            // "Create" is used
+            TerrainPagingNode* paging = new TerrainPagingNode("TerrainPaging");
+            paging->set_position(cursor.x, cursor.y, cursor.z);
+            node = paging;
         }
         else
         {

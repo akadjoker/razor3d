@@ -22,6 +22,7 @@ add_executable(razor3d_editor
     src/panels/SettingsPanel.cpp
     src/panels/AssetsPanel.cpp
     src/panels/GamePanel.cpp
+    src/panels/AnimationPanel.cpp
 
     vendor/imgui/imgui.cpp
     vendor/imgui/imgui_draw.cpp

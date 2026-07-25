@@ -3,6 +3,7 @@
 #include "scene/Node3D.hpp"
 #include "scene/AnimationPlayer.hpp"
 #include "scene/Skeleton.hpp"
+#include <string>
 #include <vector>
 
 class SkinnedMesh;
@@ -24,6 +25,14 @@ public:
 
     void set_mesh(SkinnedMesh* shared); // not owned; binds the player
     SkinnedMesh* get_mesh() const { return m_shared; }
+
+    // which AssetManager/Project asset this instance's mesh came from —
+    // same convention as MeshInstance::get_asset_name()/set_asset_name(),
+    // needed for SceneSerializer persistence and the Inspector's "Attach
+    // Animation" action (which mesh asset should AssetManager::
+    // loadAnimation() merge clips into).
+    void set_asset_name(const std::string& name) { m_assetName = name; }
+    const std::string& get_asset_name() const { return m_assetName; }
 
     // single material for the whole character (legacy path — equivalent
     // to set_materials({m}))
@@ -58,6 +67,16 @@ public:
 
     // freeze/resume the whole character (editor, off-screen throttling)
     void set_animation_enabled(bool on) { m_animate = on; }
+    bool animation_enabled() const { return m_animate; }
+
+    // Scrub bar support (Animation panel): seeks layer 0 (the common
+    // single-layer case, same convenience precedent as play()/
+    // AnimationPlayer::play()) and forces an immediate re-evaluation
+    // (dt=0 update + skeleton evaluate) so dragging the scrub head shows
+    // the pose right away instead of waiting for the next real _update().
+    void seek(float t);
+    float time() const { return m_player.layer_time(0); }
+    float duration() const { return m_player.layer_duration(0); }
 
     void _update(float dt) override;
     void _release_gpu() override;
@@ -70,4 +89,5 @@ private:
     std::vector<Mat4> m_globals;
     std::vector<Mat4> m_palette;
     bool m_animate = true;
+    std::string m_assetName;
 };

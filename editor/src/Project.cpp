@@ -137,7 +137,11 @@ bool Project::Save() const
         j["scenes"].push_back({{"name", e.name}, {"path", e.relativePath}});
     j["assets"] = json::array();
     for (const AssetEntry& e : m_assets)
-        j["assets"].push_back({{"name", e.name}, {"path", e.relativePath}});
+    {
+        json aj = {{"name", e.name}, {"path", e.relativePath}};
+        if (!e.targetMeshAsset.empty()) aj["target_mesh"] = e.targetMeshAsset;
+        j["assets"].push_back(aj);
+    }
 
     std::ofstream f(fs::path(m_rootDir) / "project.json");
     if (!f.is_open()) return false;
@@ -182,6 +186,7 @@ bool Project::Load(const std::string& rootDir)
             AssetEntry entry;
             entry.name = aj.value("name", std::string());
             entry.relativePath = aj.value("path", std::string());
+            entry.targetMeshAsset = aj.value("target_mesh", std::string());
             if (!entry.name.empty() && !entry.relativePath.empty()) m_assets.push_back(entry);
         }
     return true;

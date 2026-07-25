@@ -84,6 +84,13 @@ Camera3D* CreateCamera(Node* parent, const std::string& name);
 // Instances an already-imported asset — assetName must already be
 // registered in AssetManager. Null if it isn't.
 MeshInstance* CreateAssetMeshInstance(Node* parent, const std::string& name, const std::string& assetName);
+// nullptr if `assetName` isn't a resident SkinnedMesh (see AssetManager::
+// getSkinnedMesh) — check this BEFORE CreateAssetMeshInstance() when the
+// caller doesn't already know which kind of asset `assetName` is (the two
+// registries are separate; a name is never in both).
+class SkinnedMeshInstance;
+SkinnedMeshInstance* CreateAssetSkinnedMeshInstance(Node* parent, const std::string& name,
+                                                    const std::string& assetName);
 PointLight* CreatePointLight(Node* parent, const std::string& name);
 SpotLight* CreateSpotLight(Node* parent, const std::string& name);
 

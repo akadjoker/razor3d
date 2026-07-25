@@ -6,6 +6,7 @@
 #include <scene/Camera3D.hpp>
 #include <scene/GrassSystemNode.hpp>
 #include <scene/TreeSystemNode.hpp>
+#include <scene/TerrainLodNode.hpp>
 #include <imgui.h>
 #include "../EditorPanel.hpp"
 
@@ -102,4 +103,10 @@ private:
     bool m_treeStrokeActive = false;
     Vec3 m_treeStrokeLastPos;
     std::vector<TreeSystemNode::Tree> m_treeStrokeBeforeTrees;
+
+    // TerrainLod height-paint stroke — applied every frame (no distance
+    // throttle, unlike the scatter brushes above), one undo command with
+    // the whole heightmap snapshotted before the stroke started.
+    bool m_terrainLodStrokeActive = false;
+    std::vector<float> m_terrainLodStrokeBeforeHeights;
 };

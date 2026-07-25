@@ -100,6 +100,8 @@ bool TerrainLodNode::load_heightmap(const char* path, float heightScale, int smo
         }
     }
     build(h, size, heightScale);
+    m_heightmapPath = path;
+    m_smoothFactor = smoothFactor;
     return true;
 }
 
@@ -399,6 +401,21 @@ void TerrainLodNode::modify_height(float wx, float wz, float delta, float radius
                 Clamp(m_heightData[z * m_size + x] + rawDelta * w, 0.f, 1.f);
         }
     }
+    for (int z = 0; z < m_size; ++z)
+        for (int x = 0; x < m_size; ++x)
+            m_sourceVerts[(size_t)z * m_size + x].position.y =
+                m_heightData[z * m_size + x] * m_heightScale;
+
+    bake_positions();
+    calculate_normals();
+    m_terrainMesh.update_vertices(m_verts.data(), (u32)m_verts.size());
+    m_forceRecalc = true;
+}
+
+void TerrainLodNode::set_height_data(const std::vector<float>& data)
+{
+    if (!m_heightData || (int)data.size() != m_size * m_size) return;
+    std::copy(data.begin(), data.end(), m_heightData);
     for (int z = 0; z < m_size; ++z)
         for (int x = 0; x < m_size; ++x)
             m_sourceVerts[(size_t)z * m_size + x].position.y =

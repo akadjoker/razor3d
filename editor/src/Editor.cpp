@@ -10,6 +10,7 @@
 #include "panels/SettingsPanel.hpp"
 #include "panels/AssetsPanel.hpp"
 #include "panels/GamePanel.hpp"
+#include "panels/AnimationPanel.hpp"
 
 #include <imgui.h>
 #include <imgui_internal.h> // DockBuilder* — building the default layout once, see DrawDockspace()
@@ -21,6 +22,7 @@
 #include <scene/MeshInstance.hpp>
 #include <scene/AssetManager.hpp>
 #include <scene/Material.hpp>
+#include <scene/SkinnedMesh.hpp>
 #include <scene/PBRMaterial.hpp>
 #include <scene/Mesh.hpp>
 #include <scene/MeshLoader.hpp>
@@ -73,6 +75,7 @@ void Editor::BuildPanels()
     m_panels.push_back(new SettingsPanel(this));
     m_panels.push_back(new AssetsPanel(this));
     m_panels.push_back(new GamePanel(this));
+    m_panels.push_back(new AnimationPanel(this));
 }
 
 void Editor::BuildTestScene()
@@ -162,6 +165,7 @@ void Editor::DrawDockspace()
         ImGui::DockBuilderDockWindow("Settings", dockRightBottom); // under Inspector, not tabbed with Console — visible without a click
         ImGui::DockBuilderDockWindow("Console", dockBottom);
         ImGui::DockBuilderDockWindow("Assets", dockBottom); // tabs with Console
+        ImGui::DockBuilderDockWindow("Animation", dockBottom); // tabs with Console/Assets
 
         ImGui::DockBuilderFinish(dockspaceId);
 
@@ -330,11 +334,18 @@ void Editor::ImportAssetFile(const std::string& sourcePath)
         std::filesystem::copy_file(sourcePath, destPath, std::filesystem::copy_options::overwrite_existing, ec);
 
     Mesh* loadedMesh = nullptr;
+    SkinnedMesh* loadedSkinned = nullptr;
     bool loaded;
-    if (IsSupportedMeshFile(destPath))
+    if (IsAnimationFile(destPath))
     {
-        loadedMesh = LoadMeshAsset(assetName, destPath);
-        loaded = loadedMesh != nullptr;
+        // no target mesh known yet at import time — attached later from
+        // the Inspector's "Attach Animation" action (see AssetEntry::
+        // targetMeshAsset); the file copy above is the whole job here.
+        loaded = true;
+    }
+    else if (IsSupportedMeshFile(destPath))
+    {
+        loaded = LoadMeshAsset(assetName, destPath, loadedMesh, loadedSkinned);
     }
     else
     {
@@ -353,6 +364,7 @@ void Editor::ImportAssetFile(const std::string& sourcePath)
     // in the Assets panel and are selectable in the Inspector's texture
     // pickers instead of silently reading as "None"
     if (loadedMesh) RegisterMeshTextures(loadedMesh);
+    if (loadedSkinned) RegisterSkinnedMeshTextures(loadedSkinned);
 
     m_project->Save();
 }
@@ -360,7 +372,18 @@ void Editor::ImportAssetFile(const std::string& sourcePath)
 void Editor::RegisterMeshTextures(Mesh* mesh)
 {
     if (!m_project || !mesh) return;
-    for (Material* mat : mesh->materials())
+    RegisterMaterialTextures(mesh->materials());
+}
+
+void Editor::RegisterSkinnedMeshTextures(SkinnedMesh* mesh)
+{
+    if (!m_project || !mesh) return;
+    RegisterMaterialTextures(mesh->materials());
+}
+
+void Editor::RegisterMaterialTextures(const std::vector<Material*>& mats)
+{
+    for (Material* mat : mats)
     {
         if (!mat) continue;
         RegisterExternalTexture(mat->diffuse);

@@ -27,6 +27,13 @@ void TiledTerrainNode::load_tilemap(u32 w, u32 h, const u8* data)
     rebuild_patches();
 }
 
+void TiledTerrainNode::set_tile(u32 x, u32 z, u8 id)
+{
+    if (!m_tileMap || x >= m_mapW || z >= m_mapH) return;
+    m_tileMap[z * m_mapW + x] = id;
+    rebuild_patches();
+}
+
 void TiledTerrainNode::rebuild_patches()
 {
     if (!m_tileMap) return;

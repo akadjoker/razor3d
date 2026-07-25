@@ -114,6 +114,10 @@ void GamePanel::OnImGui()
         EnsureTarget(renderW, renderH);
 
         cam->set_viewport_size(renderW, renderH);
+        Vec3 camFwd = Mat4(cam->get_global_rotation()) * Vec3(0.f, 0.f, -1.f);
+        m_editor->renderer().update_terrain_cameras(m_editor->scene(), cam->get_global_position(), camFwd,
+                                                     cam->get_fov(), renderH);
+        m_editor->renderer().update_skinned_meshes(m_editor->scene());
         m_editor->renderer().draw_shadow_views(m_editor->scene(), cam);
         m_editor->renderer().update_lights(m_editor->scene());
         m_editor->renderer().capture_water_and_mirrors(m_editor->scene(), cam->get_view_matrix(),

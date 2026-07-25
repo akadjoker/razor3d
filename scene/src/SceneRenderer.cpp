@@ -14,6 +14,8 @@
 #include "scene/BillboardNode.hpp"
 #include "scene/RibbonTrailNode.hpp"
 #include "scene/TerrainPagingNode.hpp"
+#include "scene/TerrainLodNode.hpp"
+#include "scene/InfiniteTerrainNode.hpp"
 #include "scene/MeshInstance.hpp"
 #include "scene/SkinnedMesh.hpp"
 #include "scene/SkinnedMeshInstance.hpp"
@@ -830,6 +832,41 @@ void SceneRenderer::update_lights(Scene& scene, bool shadows)
     m_lights.clear();
     collect_lights(&scene.root(), m_lights);
     if (shadows && !m_lights.empty()) draw_light_shadows(scene);
+}
+
+void SceneRenderer::update_skinned_meshes(Scene& scene)
+{
+    m_skinnedMeshes.clear();
+    collect_skinned(&scene.root(), m_skinnedMeshes);
+}
+
+static void UpdateTerrainCamerasRec(Node* node, const Vec3& camPos, const Vec3& camFwd, float fovyDeg,
+                                    int viewportH, std::vector<TerrainPagingNode*>& pagedOut)
+{
+    if (TerrainLodNode* lod = node->as<TerrainLodNode>())
+    {
+        lod->set_camera_position(camPos);
+        lod->set_camera_forward(camFwd);
+    }
+    else if (InfiniteTerrainNode* inf = node->as<InfiniteTerrainNode>())
+    {
+        inf->set_camera_position(camPos);
+    }
+    else if (TerrainPagingNode* paging = node->as<TerrainPagingNode>())
+    {
+        paging->set_camera_position(camPos);
+        paging->set_lod_camera(fovyDeg, viewportH);
+        pagedOut.push_back(paging);
+    }
+    for (Node* child : node->get_children())
+        UpdateTerrainCamerasRec(child, camPos, camFwd, fovyDeg, viewportH, pagedOut);
+}
+
+void SceneRenderer::update_terrain_cameras(Scene& scene, const Vec3& camPos, const Vec3& camFwd, float fovyDeg,
+                                           int viewportH)
+{
+    m_pagedTerrains.clear();
+    UpdateTerrainCamerasRec(&scene.root(), camPos, camFwd, fovyDeg, viewportH, m_pagedTerrains);
 }
 
 // Renders the shadow maps of shadow-casting local lights: six distance-cube

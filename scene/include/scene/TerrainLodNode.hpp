@@ -2,6 +2,7 @@
 
 #include "scene/MeshInstance.hpp"
 #include "scene/Mesh.hpp"
+#include <string>
 
 // GeoMipMap terrain (inspired by Irrlicht's CTerrainSceneNode).
 // A single heightmap is split into patches; each patch selects its LOD
@@ -70,6 +71,18 @@ public:
         rebuild_vertices();
     }
 
+    // Creation params, kept around purely for SceneSerializer to reload
+    // this the same way as any other procedurally-built mesh in this
+    // codebase (same "reload by re-running the loader" shape as
+    // TerrainNode) — set by load_heightmap(), not build() (no path to
+    // remember for the procedural path).
+    const std::string& heightmap_path() const { return m_heightmapPath; }
+    float height_scale() const { return m_heightScale; }
+    int smooth_factor() const { return m_smoothFactor; }
+    float texture_scale() const { return m_texScale; }
+    int max_lod() const { return m_maxLOD; }
+    int patch_size() const { return m_patchSize; }
+
     // The camera position must be provided each frame (before Scene::update)
     // to drive LOD selection and IBO rebuild.
     void set_camera_position(const Vec3& pos) { m_camPos = pos; }
@@ -87,6 +100,16 @@ public:
     // Editing: raise/lower a circular area; smooth it. Triggers a rebake.
     void modify_height(float wx, float wz, float deltaHeight, float radius);
     void smooth_area(float wx, float wz, float radius, int iterations);
+
+    // Whole-heightmap snapshot/restore — the Viewport's paint brush uses
+    // this for one undo command per whole stroke (snapshot before the
+    // first tick, restore on Undo), same "one command per drag" shape as
+    // every other paint tool in this editor. Normalized [0,1] data, same
+    // as modify_height()'s own internal representation; size() *
+    // size() elements, row-major.
+    int height_map_size() const { return m_size; }
+    const float* height_data() const { return m_heightData; }
+    void set_height_data(const std::vector<float>& data);
 
 protected:
     void _update(float dt) override;
@@ -115,6 +138,8 @@ private:
     float m_detailScale = 8.f;
     Vec3 m_pos{0, 0, 0};
     Vec3 m_scale{1, 1, 1};
+    std::string m_heightmapPath;
+    int m_smoothFactor = 0;
 
     // baked vertices (world space) and source (normalized, for rebake)
     std::vector<MeshVertex> m_verts;

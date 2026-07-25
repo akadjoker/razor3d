@@ -97,6 +97,18 @@ public:
     int& tree_paint_atlas_col() { return m_treePaintAtlasCol; }
     int& tree_paint_atlas_row() { return m_treePaintAtlasRow; }
 
+    // TerrainLod height-paint tool state — consumed by ViewportPanel while
+    // the selected node is a TerrainLodNode. LMB raises, Shift+LMB lowers,
+    // Ctrl+LMB smooths (radius shared, strength/smooth iterations each
+    // their own field) — a real sculpt brush, not just placement like the
+    // Grass/Tree brushes above. One undo command per whole stroke, storing
+    // the entire heightmap before/after (see TerrainLodNode::height_data()).
+    bool terrainlod_paint_active() const { return m_terrainLodPaintActive; }
+    void set_terrainlod_paint_active(bool active) { m_terrainLodPaintActive = active; }
+    float& terrainlod_brush_radius() { return m_terrainLodBrushRadius; }
+    float& terrainlod_brush_strength() { return m_terrainLodBrushStrength; } // height delta per tick
+    int& terrainlod_smooth_iterations() { return m_terrainLodSmoothIterations; }
+
     // Writes `mi`'s current mesh+materials out as a new .h3d Project asset
     // (MeshLoader::save) and switches `mi` onto the freshly-saved copy. A
     // no-op without a Project or a mesh to save.
@@ -142,6 +154,8 @@ private:
     void ImportAssetFile(const std::string& sourcePath); // copies into the project's assets dir, registers + loads it
     void ImportAssetFolder(const std::string& dirPath); // ImportAssetFile() for every supported file found under dirPath (recursive)
     void RegisterMeshTextures(class Mesh* mesh); // registers a just-loaded mesh's own texture loads (e.g. OBJ map_Kd) as Project assets if not already tracked
+    void RegisterSkinnedMeshTextures(class SkinnedMesh* mesh); // same, for a just-loaded skeletal mesh's materials
+    void RegisterMaterialTextures(const std::vector<class Material*>& mats); // shared by both above
     void RegisterExternalTexture(gl::Texture* tex); // helper for the above, one texture at a time
     class Mesh* WriteMeshAsH3DAsset(const std::string& baseName, class Mesh* mesh,
                                     const std::vector<class Material*>& materials); // shared by SaveMeshInstanceAsH3D/SaveAssetAsH3D
@@ -167,6 +181,9 @@ private:
     float m_treeBrushMinSize = 4.f, m_treeBrushMaxSize = 8.f;
     bool m_treePaintRandomAtlas = true;
     int m_treePaintAtlasCol = 0, m_treePaintAtlasRow = 0;
+    bool m_terrainLodPaintActive = false;
+    float m_terrainLodBrushRadius = 15.f, m_terrainLodBrushStrength = 2.f;
+    int m_terrainLodSmoothIterations = 2;
 
     std::vector<EditorPanel*> m_panels; // owns every panel; see BuildPanels() in Editor.cpp
     void BuildPanels();

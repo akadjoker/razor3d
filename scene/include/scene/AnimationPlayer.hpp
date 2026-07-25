@@ -42,6 +42,23 @@ public:
     float normalized_time() const;
     bool finished() const; // Once mode reached the end
 
+    // Scrub support: force an exact time, dropping any in-progress
+    // crossfade (same reasoning as MorphAnimator::seek() — a scrub bar
+    // wants "this exact pose", not a partial blend). No-op if m_current
+    // hasn't been resolved yet (play() defers name resolution to the next
+    // AnimationPlayer::update() — see its own comment); harmless since a
+    // freshly-played clip gets at least one real update() before a user
+    // could realistically reach a scrub control.
+    void seek(float t)
+    {
+        if (!m_current) return;
+        m_time = t;
+        m_previous = nullptr;
+        m_blend = 1.f;
+    }
+    float time() const { return m_time; }
+    float duration() const { return m_current ? m_current->duration() : 0.f; }
+
 private:
     friend class AnimationPlayer;
     // internals rebuilt tonight from Ogre AnimationState semantics:
@@ -82,6 +99,19 @@ public:
     void update(float dt, LocalPose* out);
 
     const AnimationClip* find_clip(const std::string& name) const;
+
+    // const-safe single-layer queries for the Animation panel — layer(i)
+    // itself is non-const (creates layers on demand), so these don't
+    // accidentally grow m_layers just to read a value; 0/-1 if layer `i`
+    // doesn't exist yet.
+    float layer_time(int i) const
+    {
+        return (i >= 0 && i < (int)m_layers.size()) ? m_layers[(size_t)i].time() : 0.f;
+    }
+    float layer_duration(int i) const
+    {
+        return (i >= 0 && i < (int)m_layers.size()) ? m_layers[(size_t)i].duration() : 0.f;
+    }
 
 private:
     const Skeleton* m_skeleton = nullptr;

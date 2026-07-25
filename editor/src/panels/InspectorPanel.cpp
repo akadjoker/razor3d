@@ -19,6 +19,13 @@
 #include <scene/WayPointNode.hpp>
 #include <scene/MorphMeshInstance.hpp>
 #include <scene/TerrainNode.hpp>
+#include <scene/TerrainLodNode.hpp>
+#include <scene/InfiniteTerrainNode.hpp>
+#include <scene/TiledTerrainNode.hpp>
+#include <scene/TerrainPagingNode.hpp>
+#include <scene/SkinnedMeshInstance.hpp>
+#include <scene/SkinnedMesh.hpp>
+#include <scene/AnimationClip.hpp>
 #include <scene/ParticleSystemNode.hpp>
 #include <scene/TreeSystemNode.hpp>
 #include <scene/Behavior.hpp>
@@ -394,6 +401,426 @@ void InspectorPanel::DrawTerrainCreator(TerrainNode* terrain)
     if (!canCreate && ImGui::IsItemHovered()) ImGui::SetTooltip("Pick a heightmap image first");
 }
 
+// Blank-state creator (same "picker + Create button" shape as
+// DrawTerrainCreator) plus, once built, the height-paint brush that's the
+// whole point of Phase 2 over plain TerrainNode — see the paint stroke
+// handling in ViewportPanel.cpp. Material/texture editing is NOT here:
+// TerrainLodNode is a MeshInstance, so the generic DrawMaterial/
+// DrawMeshFlags calls in OnImGui already cover it once built.
+void InspectorPanel::DrawTerrainLod(TerrainLodNode* lod)
+{
+    if (!ImGuiPropertyGrid::Section("Terrain (LOD)")) return;
+
+    if (!lod->get_mesh())
+    {
+        static TerrainLodNode* lastLod = nullptr;
+        static std::string heightmap;
+        static float heightScale = 30.f;
+        static int smoothFactor = 1;
+        if (lod != lastLod)
+        {
+            lastLod = lod;
+            heightmap.clear();
+            heightScale = 30.f;
+            smoothFactor = 1;
+        }
+
+        Project* project = m_editor->project();
+        ImGuiPropertyGrid::Begin("terrainlod_creator_grid");
+        ImGuiPropertyGrid::Label("Heightmap");
+        std::string current = heightmap.empty() ? "None" : heightmap;
+        if (ImGui::BeginCombo("##terrainlod_heightmap", current.c_str()))
+        {
+            if (project)
+                for (const AssetEntry& e : project->assets())
+                {
+                    if (!IsSupportedTextureFile(e.relativePath)) continue;
+                    if (ImGui::Selectable(e.relativePath.c_str(), heightmap == e.relativePath))
+                        heightmap = e.relativePath;
+                }
+            ImGui::EndCombo();
+        }
+        ImGui::TextDisabled("Must be a SQUARE grayscale image (width == height)");
+        ImGuiPropertyGrid::DragFloat("Height Scale", &heightScale, 0.5f, 0.01f, 10000.f);
+        ImGuiPropertyGrid::DragInt("Smooth Passes", &smoothFactor, 1.f, 0, 20);
+        ImGuiPropertyGrid::End();
+
+        bool canCreate = !heightmap.empty();
+        if (!canCreate) ImGui::BeginDisabled();
+        if (ImGui::Button("Create", ImVec2(-FLT_MIN, 0)))
+        {
+            lod->load_heightmap(heightmap.c_str(), heightScale, smoothFactor);
+            lastLod = nullptr;
+        }
+        if (!canCreate) ImGui::EndDisabled();
+        if (!canCreate && ImGui::IsItemHovered()) ImGui::SetTooltip("Pick a heightmap image first");
+        return;
+    }
+
+    ImGuiPropertyGrid::Begin("terrainlod_grid");
+    float texScale = lod->texture_scale();
+    if (ImGuiPropertyGrid::DragFloat("Texture Tiling", &texScale, 0.1f, 0.01f, 1000.f))
+        lod->set_texture_scale(texScale);
+    ImGui::Text("LOD triangles: %u / %u", lod->rendered_indices() / 3, lod->max_indices() / 3);
+    ImGuiPropertyGrid::End();
+
+    ImGui::Separator();
+
+    bool painting = m_editor->terrainlod_paint_active();
+    if (ImGui::Checkbox("Height Paint Mode", &painting)) m_editor->set_terrainlod_paint_active(painting);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("LMB raises, Shift+LMB lowers, Ctrl+LMB smooths — held continuously in the Viewport");
+
+    if (painting)
+    {
+        ImGui::DragFloat("Brush Radius", &m_editor->terrainlod_brush_radius(), 0.2f, 0.5f, 2000.f);
+        ImGui::DragFloat("Strength (per sec)", &m_editor->terrainlod_brush_strength(), 0.1f, 0.01f, 500.f);
+        ImGui::DragInt("Smooth Iterations", &m_editor->terrainlod_smooth_iterations(), 1.f, 1, 20);
+    }
+}
+
+// InfiniteTerrainNode is a Node3D, not a MeshInstance (its patches are
+// child MeshInstances it manages itself) — no generic DrawMaterial section
+// applies here, so material assignment gets its own small block below.
+// visibleHalf/vertsPerPatch/patchWorld/heightmapWorld are creation-only
+// (configure()'s own contract implies "set before the cache fills up" —
+// changing patch size after patches are already cached would leave stale
+// entries at the wrong world size) — shown only in the blank creator,
+// same "delete + recreate to change" limit as a primitive shape.
+void InspectorPanel::DrawInfiniteTerrain(InfiniteTerrainNode* inf)
+{
+    if (!ImGuiPropertyGrid::Section("Terrain (Infinite)")) return;
+
+    if (!inf->has_terrain())
+    {
+        static InfiniteTerrainNode* lastInf = nullptr;
+        static std::string heightmap;
+        static float heightScale = 60.f, patchWorld = 64.f, heightmapWorld = 1024.f;
+        static int visibleHalf = 6, vertsPerPatch = 33;
+        if (inf != lastInf)
+        {
+            lastInf = inf;
+            heightmap.clear();
+            heightScale = 60.f;
+            patchWorld = 64.f;
+            heightmapWorld = 1024.f;
+            visibleHalf = 6;
+            vertsPerPatch = 33;
+        }
+
+        Project* project = m_editor->project();
+        ImGuiPropertyGrid::Begin("infiniteterrain_creator_grid");
+        ImGuiPropertyGrid::Label("Heightmap");
+        std::string current = heightmap.empty() ? "None" : heightmap;
+        if (ImGui::BeginCombo("##infterrain_heightmap", current.c_str()))
+        {
+            if (project)
+                for (const AssetEntry& e : project->assets())
+                {
+                    if (!IsSupportedTextureFile(e.relativePath)) continue;
+                    if (ImGui::Selectable(e.relativePath.c_str(), heightmap == e.relativePath))
+                        heightmap = e.relativePath;
+                }
+            ImGui::EndCombo();
+        }
+        ImGui::TextDisabled("Should be tileable (seamless when repeated)");
+        ImGuiPropertyGrid::DragFloat("Height Scale", &heightScale, 0.5f, 0.01f, 10000.f);
+        ImGuiPropertyGrid::DragInt("Visible Half", &visibleHalf, 1.f, 1, 32);
+        ImGuiPropertyGrid::DragInt("Verts / Patch", &vertsPerPatch, 2.f, 5, 129);
+        ImGuiPropertyGrid::DragFloat("Patch World Size", &patchWorld, 1.f, 1.f, 10000.f);
+        ImGuiPropertyGrid::DragFloat("Heightmap World Size", &heightmapWorld, 1.f, 1.f, 100000.f);
+        ImGuiPropertyGrid::End();
+
+        bool canCreate = !heightmap.empty();
+        if (!canCreate) ImGui::BeginDisabled();
+        if (ImGui::Button("Create", ImVec2(-FLT_MIN, 0)))
+        {
+            inf->load_base_heightmap(heightmap.c_str(), heightScale);
+            inf->configure(visibleHalf, vertsPerPatch, patchWorld, heightmapWorld);
+            lastInf = nullptr;
+        }
+        if (!canCreate) ImGui::EndDisabled();
+        if (!canCreate && ImGui::IsItemHovered()) ImGui::SetTooltip("Pick a heightmap image first");
+        return;
+    }
+
+    Material* mat = inf->get_material();
+    if (!mat)
+    {
+        if (ImGui::Button("Create Material", ImVec2(-FLT_MIN, 0)))
+            inf->set_material(m_editor->scene().create_material());
+        return;
+    }
+
+    ImGuiPropertyGrid::Begin("infiniteterrain_grid");
+    DrawTextureCombo(m_editor, "Diffuse Texture", mat->diffuse);
+    DrawTextureCombo(m_editor, "Detail Texture", mat->detail);
+    ImGuiPropertyGrid::DragFloat("Detail Scale", &mat->detail_scale, 0.5f, 0.01f, 1000.f);
+    ImGuiPropertyGrid::End();
+}
+
+// hashed-color swatch per tile ID — no real atlas thumbnail extraction is
+// wired up (would need reading the texture back from the GPU), so the
+// palette/grid below distinguish tile IDs by a deterministic color instead
+static ImU32 TileIdColor(int id)
+{
+    float hue = fmodf((float)id * 0.61803398875f, 1.f); // golden-ratio spacing, spreads adjacent IDs apart
+    float r, g, b;
+    ImGui::ColorConvertHSVtoRGB(hue, 0.55f, 0.85f, r, g, b);
+    return IM_COL32((int)(r * 255), (int)(g * 255), (int)(b * 255), 255);
+}
+
+// Blank-state creator recreates the node in place at "Create" time (same
+// shape as DrawGrassSystem's blade-type switch) since tilesInSide/
+// tilesPerPatch/patchLen/defaultTile are all constructor-only params — no
+// data to carry over yet since the node has no tilemap until this point.
+// Once built: a hashed-color tile palette (see TileIdColor above) to pick
+// the paint ID, and a canvas-based grid (ImDrawList rects, not one Button
+// per cell — an actual widget per cell would be thousands of them on any
+// map above a few dozen cells per side) painted by click-drag.
+void InspectorPanel::DrawTiledTerrain(TiledTerrainNode* tiled)
+{
+    if (!ImGuiPropertyGrid::Section("Terrain (Tiled)")) return;
+
+    if (!tiled->get_mesh())
+    {
+        static TiledTerrainNode* lastTiled = nullptr;
+        static int mapW = 32, mapH = 32, tilesInSide = 8, tilesPerPatch = 1;
+        static float patchLen = 1.f;
+        static int defaultTile = 0;
+        if (tiled != lastTiled)
+        {
+            lastTiled = tiled;
+            mapW = 32;
+            mapH = 32;
+            tilesInSide = tiled->get_tiles_in_side();
+            tilesPerPatch = tiled->get_tiles_per_patch();
+            patchLen = tiled->get_patch_len();
+            defaultTile = tiled->get_default_tile();
+        }
+
+        ImGuiPropertyGrid::Begin("tiledterrain_creator_grid");
+        ImGuiPropertyGrid::DragInt("Map Width", &mapW, 1.f, 1, 256);
+        ImGuiPropertyGrid::DragInt("Map Height", &mapH, 1.f, 1, 256);
+        ImGuiPropertyGrid::DragInt("Tiles / Atlas Side", &tilesInSide, 1.f, 1, 32);
+        ImGuiPropertyGrid::DragInt("Tiles / Patch", &tilesPerPatch, 1.f, 1, 64);
+        ImGuiPropertyGrid::DragFloat("Patch Len (world units)", &patchLen, 0.1f, 0.01f, 1000.f);
+        ImGuiPropertyGrid::DragInt("Default Tile", &defaultTile, 1.f, 0, tilesInSide * tilesInSide - 1);
+        ImGuiPropertyGrid::End();
+
+        if (ImGui::Button("Create", ImVec2(-FLT_MIN, 0)))
+        {
+            Vec3 pos = tiled->get_position(), euler = tiled->get_euler(), scale = tiled->get_scale();
+            std::string name = tiled->get_name();
+            Node* parent = tiled->get_parent();
+            TiledTerrainNode* fresh = new TiledTerrainNode(tilesInSide, patchLen, tilesPerPatch,
+                                                           (u8)defaultTile, name);
+            fresh->set_position(pos);
+            fresh->set_euler(euler);
+            fresh->set_scale(scale);
+            parent->remove_child(tiled);
+            parent->add_child(fresh);
+            std::vector<u8> data((size_t)mapW * mapH, (u8)defaultTile);
+            fresh->load_tilemap((u32)mapW, (u32)mapH, data.data());
+            m_editor->set_selected(fresh);
+            delete tiled;
+            lastTiled = nullptr;
+        }
+        return; // `tiled` may be dangling past the Create button above
+    }
+
+    int tilesInSide = tiled->get_tiles_in_side();
+    static int paintTile = 0;
+    if (paintTile >= tilesInSide * tilesInSide) paintTile = 0;
+
+    ImGui::Text("Palette (%d tiles)", tilesInSide * tilesInSide);
+    ImGui::BeginChild("##tile_palette", ImVec2(0, 60), true);
+    const float swatch = 24.f;
+    int itemsPerRow = std::max(1, (int)(ImGui::GetContentRegionAvail().x / (swatch + 4.f)));
+    for (int i = 0; i < tilesInSide * tilesInSide; ++i)
+    {
+        ImGui::PushID(i);
+        if (i % itemsPerRow != 0) ImGui::SameLine();
+        ImGui::PushStyleColor(ImGuiCol_Button, TileIdColor(i));
+        ImGui::PushStyleColor(ImGuiCol_ButtonHovered, TileIdColor(i));
+        ImGui::PushStyleColor(ImGuiCol_ButtonActive, TileIdColor(i));
+        if (ImGui::Button("##swatch", ImVec2(swatch, swatch))) paintTile = i;
+        if (paintTile == i)
+        {
+            ImDrawList* dl = ImGui::GetWindowDrawList();
+            dl->AddRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax(), IM_COL32(255, 255, 255, 255), 0.f, 0, 2.f);
+        }
+        ImGui::PopStyleColor(3);
+        ImGui::PopID();
+    }
+    ImGui::EndChild();
+
+    u32 mapW = tiled->get_map_w(), mapH = tiled->get_map_h();
+    const float cell = mapW > 96 || mapH > 96 ? 4.f : (mapW > 48 || mapH > 48 ? 8.f : 14.f);
+    ImVec2 canvasPos = ImGui::GetCursorScreenPos();
+    ImVec2 canvasSize(mapW * cell, mapH * cell);
+    ImGui::InvisibleButton("##tile_canvas", canvasSize);
+    bool canvasHovered = ImGui::IsItemHovered();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    dl->AddRectFilled(canvasPos, ImVec2(canvasPos.x + canvasSize.x, canvasPos.y + canvasSize.y),
+                      IM_COL32(20, 20, 20, 255));
+    for (u32 z = 0; z < mapH; ++z)
+        for (u32 x = 0; x < mapW; ++x)
+        {
+            ImVec2 p0(canvasPos.x + x * cell, canvasPos.y + z * cell);
+            dl->AddRectFilled(p0, ImVec2(p0.x + cell - 1.f, p0.y + cell - 1.f), TileIdColor(tiled->get_tile(x, z)));
+        }
+
+    if (canvasHovered && ImGui::IsMouseDown(ImGuiMouseButton_Left))
+    {
+        ImVec2 mouse = ImGui::GetMousePos();
+        int cx = (int)((mouse.x - canvasPos.x) / cell), cz = (int)((mouse.y - canvasPos.y) / cell);
+        if (cx >= 0 && cx < (int)mapW && cz >= 0 && cz < (int)mapH &&
+            tiled->get_tile((u32)cx, (u32)cz) != (u8)paintTile)
+            tiled->set_tile((u32)cx, (u32)cz, (u8)paintTile);
+    }
+    ImGui::TextDisabled("Click-drag to paint — %u x %u cells", mapW, mapH);
+}
+
+// No blank/Create gate like the other terrain types — a fresh
+// TerrainPagingNode already streams flat pages once it has a Material
+// (see set_texture()) and a camera (wired for every TerrainPagingNode in
+// the scene by SceneRenderer::update_terrain_cameras(), called from both
+// ViewportPanel/GamePanel), matching its own header's "procedural
+// function or heightmap sampler... without one the world is infinite".
+// Splat texture layers (set_layer()/set_blend_function()) are NOT
+// exposed here — that needs its own multi-layer UI and is scoped with
+// the rest of the "bigger" terrain work, same deferral as Particle's
+// affector list.
+void InspectorPanel::DrawTerrainPaging(TerrainPagingNode* paging)
+{
+    if (!ImGuiPropertyGrid::Section("Terrain (Paging)")) return;
+
+    ImGui::Text("Pages resident: %d  (built total: %d)", paging->page_count(), paging->pages_built_total());
+
+    if (ImGuiPropertyGrid::Section("Extent"))
+    {
+        bool bounded = paging->bounded();
+        if (ImGui::Checkbox("Bounded", &bounded))
+        {
+            if (bounded) paging->set_extent(paging->extent_min_x(), paging->extent_min_y(),
+                                            paging->extent_max_x(), paging->extent_max_y());
+            else paging->set_infinite();
+        }
+        if (bounded)
+        {
+            int minX = paging->extent_min_x(), minY = paging->extent_min_y();
+            int maxX = paging->extent_max_x(), maxY = paging->extent_max_y();
+            ImGuiPropertyGrid::Begin("paging_extent_grid");
+            bool changed = ImGuiPropertyGrid::DragInt("Min X", &minX, 1.f, -100000, 100000);
+            changed |= ImGuiPropertyGrid::DragInt("Min Y", &minY, 1.f, -100000, 100000);
+            changed |= ImGuiPropertyGrid::DragInt("Max X", &maxX, 1.f, -100000, 100000);
+            changed |= ImGuiPropertyGrid::DragInt("Max Y", &maxY, 1.f, -100000, 100000);
+            ImGuiPropertyGrid::End();
+            if (changed) paging->set_extent(minX, minY, std::max(minX, maxX), std::max(minY, maxY));
+        }
+    }
+
+    if (ImGuiPropertyGrid::Section("Paging"))
+    {
+        ImGuiPropertyGrid::Begin("paging_grid");
+        int pageSize = paging->page_size();
+        if (ImGuiPropertyGrid::DragInt("Page Size (2^n+1)", &pageSize, 2.f, 17, 257))
+            paging->set_page_size(pageSize);
+        float cellSize = paging->cell_size();
+        if (ImGuiPropertyGrid::DragFloat("Cell Size", &cellSize, 1.f, 1.f, 100000.f))
+            paging->set_cell_size(cellSize);
+        float loadR = paging->load_radius(), holdR = paging->hold_radius();
+        bool radiiChanged = ImGuiPropertyGrid::DragFloat("Load Radius", &loadR, 1.f, 1.f, 1000000.f);
+        radiiChanged |= ImGuiPropertyGrid::DragFloat("Hold Radius", &holdR, 1.f, 1.f, 1000000.f);
+        if (radiiChanged)
+        {
+            paging->set_load_radius(loadR);
+            paging->set_hold_radius(std::max(holdR, loadR));
+        }
+        bool prewarm = paging->prewarm();
+        if (ImGuiPropertyGrid::Checkbox("Prewarm", &prewarm)) paging->set_prewarm(prewarm);
+        float maxPixelError = paging->max_pixel_error();
+        if (ImGuiPropertyGrid::DragFloat("Max Pixel Error", &maxPixelError, 0.1f, 0.1f, 50.f))
+            paging->set_max_pixel_error(maxPixelError);
+        bool debugColors = paging->debug_colors();
+        if (ImGuiPropertyGrid::Checkbox("Debug Colors", &debugColors)) paging->set_debug_colors(debugColors);
+        ImGuiPropertyGrid::End();
+    }
+
+    if (ImGuiPropertyGrid::Section("Heightmap"))
+    {
+        static TerrainPagingNode* lastPaging = nullptr;
+        static std::string heightmap;
+        static float minHeight = 0.f, maxHeight = 100.f;
+        if (paging != lastPaging)
+        {
+            lastPaging = paging;
+            heightmap = paging->heightmap_path();
+            minHeight = paging->heightmap_min_height();
+            maxHeight = paging->heightmap_max_height();
+        }
+
+        Project* project = m_editor->project();
+        ImGuiPropertyGrid::Begin("paging_heightmap_grid");
+        ImGuiPropertyGrid::Label("Heightmap");
+        std::string current = heightmap.empty() ? "None (flat/procedural)" : heightmap;
+        if (ImGui::BeginCombo("##paging_heightmap", current.c_str()))
+        {
+            if (project)
+                for (const AssetEntry& e : project->assets())
+                {
+                    if (!IsSupportedTextureFile(e.relativePath)) continue;
+                    if (ImGui::Selectable(e.relativePath.c_str(), heightmap == e.relativePath))
+                        heightmap = e.relativePath;
+                }
+            ImGui::EndCombo();
+        }
+        ImGuiPropertyGrid::DragFloat("Min Height", &minHeight, 0.5f, -10000.f, 10000.f);
+        ImGuiPropertyGrid::DragFloat("Max Height", &maxHeight, 0.5f, -10000.f, 10000.f);
+        ImGuiPropertyGrid::End();
+
+        bool canApply = !heightmap.empty();
+        if (!canApply) ImGui::BeginDisabled();
+        if (ImGui::Button("Apply Heightmap", ImVec2(-FLT_MIN, 0)))
+            paging->set_heightmap(heightmap.c_str(), minHeight, maxHeight);
+        if (!canApply) ImGui::EndDisabled();
+        if (!canApply && ImGui::IsItemHovered()) ImGui::SetTooltip("Pick a heightmap image first");
+    }
+
+    if (ImGuiPropertyGrid::Section("Texture"))
+    {
+        gl::Texture* diffuse = paging->diffuse_texture();
+        gl::Texture* detail = paging->detail_texture();
+        float detailScale = paging->detail_scale();
+        ImGuiPropertyGrid::Begin("paging_texture_grid");
+        bool texChanged = DrawTextureCombo(m_editor, "Diffuse Texture", diffuse);
+        texChanged |= DrawTextureCombo(m_editor, "Detail Texture", detail);
+        texChanged |= ImGuiPropertyGrid::DragFloat("Detail Scale", &detailScale, 0.5f, 0.01f, 1000.f);
+        ImGuiPropertyGrid::End();
+        if (texChanged) paging->set_texture(diffuse, detail, detailScale);
+    }
+
+    if (ImGuiPropertyGrid::Section("Fog", false))
+    {
+        bool fogOn = paging->fog_enabled();
+        if (ImGui::Checkbox("Enabled", &fogOn)) paging->set_fog(fogOn);
+        if (fogOn)
+        {
+            Vec3 color = paging->fog_color();
+            ImGuiPropertyGrid::Begin("paging_fog_grid");
+            ImGuiPropertyGrid::Label("Color");
+            bool colorChanged = ImGui::ColorEdit3("##pagingfogcolor", &color.x);
+            float start = paging->fog_start(), end = paging->fog_end();
+            bool rangeChanged = ImGuiPropertyGrid::DragFloat("Start", &start, 1.f, 0.f, 1000000.f);
+            rangeChanged |= ImGuiPropertyGrid::DragFloat("End", &end, 1.f, 0.f, 1000000.f);
+            ImGuiPropertyGrid::End();
+            if (colorChanged) paging->set_fog_color(color.x, color.y, color.z);
+            if (rangeChanged) paging->set_fog_range(start, std::max(start + 1.f, end));
+        }
+    }
+}
+
 void InspectorPanel::DrawPrimitiveCreator(MeshInstance* mesh)
 {
     static const char* kShapeLabels[] = {"Cube",    "Sphere", "Plane",  "Cylinder",
@@ -519,6 +946,15 @@ void InspectorPanel::DrawMesh(MeshInstance* mesh)
         if (!terrain->get_mesh()) DrawTerrainCreator(terrain);
         return;
     }
+
+    // TerrainLodNode/TiledTerrainNode own this whole Inspector section
+    // themselves (DrawTerrainLod/DrawTiledTerrain, called directly from
+    // OnImGui's dispatch chain like DrawGrassSystem) — same "not a
+    // swappable asset" reasoning as TerrainNode above, plus each needs its
+    // own Paint/tile-edit controls this generic Mesh section has no room
+    // for. Skip drawing anything here so the two sections don't fight
+    // over the same space.
+    if (mesh->as<TerrainLodNode>() || mesh->as<TiledTerrainNode>()) return;
 
     if (!mesh->get_mesh())
     {
@@ -1236,6 +1672,124 @@ void InspectorPanel::DrawMorphAnimation(MorphMeshInstance* morph)
         morph->add_clip(nameBuf, first, last, fps, loop);
 }
 
+// Materials come from the imported file's own MATS chunk (see
+// CreateAssetSkinnedMeshInstance) — a lighter-weight slot picker than
+// DrawMaterial's (no Surfaces list, no Kind switcher, no undo command),
+// matching the "texture picks/light fields mutate directly" precedent
+// this codebase already uses for lightweight edits. Clips are read from
+// the SHARED SkinnedMesh resource (SkinnedMesh::clips()), not per-
+// instance — attaching a new .anim file affects every instance using
+// this asset, same as everything else about a shared mesh resource.
+void InspectorPanel::DrawSkinnedMesh(SkinnedMeshInstance* sk)
+{
+    if (!ImGuiPropertyGrid::Section("Skinned Mesh")) return;
+
+    SkinnedMesh* mesh = sk->get_mesh();
+    if (!mesh)
+    {
+        ImGui::TextDisabled("No mesh assigned");
+        return;
+    }
+
+    ImGui::Text("Bones: %d", mesh->skeleton().bone_count());
+
+    const std::vector<Material*>& mats = sk->get_materials();
+    if (!mats.empty())
+    {
+        static int slot = 0;
+        if (mats.size() > 1)
+        {
+            ImGuiPropertyGrid::Begin("skinned_material_slot_grid");
+            ImGuiPropertyGrid::Label("Slot");
+            if (ImGui::BeginCombo("##skmaterialslot", ("Material " + std::to_string(slot)).c_str()))
+            {
+                for (int i = 0; i < (int)mats.size(); ++i)
+                    if (ImGui::Selectable(("Material " + std::to_string(i)).c_str(), i == slot)) slot = i;
+                ImGui::EndCombo();
+            }
+            ImGuiPropertyGrid::End();
+        }
+        if (slot >= (int)mats.size()) slot = 0;
+        if (Material* mat = mats[slot])
+        {
+            ImGuiPropertyGrid::Begin("skinned_material_grid");
+            DrawTextureCombo(m_editor, "Diffuse Texture", mat->diffuse);
+            ImGuiPropertyGrid::Label("Base Color");
+            ImGui::ColorEdit3("##skbasecolor", &mat->base_color.x,
+                             ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_PickerHueWheel);
+            ImGuiPropertyGrid::End();
+        }
+    }
+
+    ImGui::Separator();
+
+    AnimationLayer& primary = sk->animation().layer(0);
+    ImGui::Text("Current: %s", primary.current().empty() ? "(none)" : primary.current().c_str());
+    ImGui::BeginChild("##skclips", ImVec2(0, 120), true);
+    for (AnimationClip* c : mesh->clips())
+    {
+        if (!c) continue;
+        ImGui::PushID(c->name().c_str());
+        bool isCurrent = primary.current() == c->name();
+        if (ImGui::SmallButton(isCurrent ? "||" : ">")) sk->animation().play(c->name());
+        ImGui::SameLine();
+        ImGui::Text("%s  [%.2fs]", c->name().c_str(), c->duration());
+        ImGui::PopID();
+    }
+    ImGui::EndChild();
+
+    ImGui::Separator();
+
+    // Attach Animation: merges a .anim file's clips into this SHARED mesh
+    // asset (AssetManager::loadAnimation) and remembers the association
+    // (AssetEntry::targetMeshAsset) so AssetImporter::LoadProjectAssets()
+    // reapplies it automatically the next time the project opens — see
+    // that function's own "second pass" comment.
+    static SkinnedMeshInstance* lastSk = nullptr;
+    static std::string animAsset;
+    if (sk != lastSk)
+    {
+        lastSk = sk;
+        animAsset.clear();
+    }
+
+    Project* project = m_editor->project();
+    ImGuiPropertyGrid::Begin("skinned_attach_grid");
+    ImGuiPropertyGrid::Label("Animation File");
+    std::string current = animAsset.empty() ? "None" : animAsset;
+    if (ImGui::BeginCombo("##skanimfile", current.c_str()))
+    {
+        if (project)
+            for (const AssetEntry& e : project->assets())
+            {
+                if (!IsAnimationFile(e.relativePath)) continue;
+                if (ImGui::Selectable(e.name.c_str(), animAsset == e.name)) animAsset = e.name;
+            }
+        ImGui::EndCombo();
+    }
+    ImGuiPropertyGrid::End();
+
+    bool canAttach = project && !animAsset.empty() && !sk->get_asset_name().empty();
+    if (!canAttach) ImGui::BeginDisabled();
+    if (ImGui::Button("Attach Animation", ImVec2(-FLT_MIN, 0)))
+    {
+        std::string animPath;
+        for (AssetEntry& e : project->assets())
+            if (e.name == animAsset)
+            {
+                e.targetMeshAsset = sk->get_asset_name();
+                animPath = project->asset_path(e);
+                break;
+            }
+        if (!animPath.empty())
+            assets::AssetManager::instance().loadAnimation(sk->get_asset_name().c_str(), animPath.c_str());
+        project->Save();
+    }
+    if (!canAttach) ImGui::EndDisabled();
+    if (!canAttach && ImGui::IsItemHovered())
+        ImGui::SetTooltip("Pick a .anim asset first (import one via the Assets panel)");
+}
+
 void InspectorPanel::DrawMirror(MirrorNode* mirror)
 {
     if (!ImGuiPropertyGrid::Section("Mirror")) return;
@@ -1555,6 +2109,32 @@ void InspectorPanel::OnImGui()
 
     if (TreeSystemNode* trees = selNode->as<TreeSystemNode>())
         DrawTreeSystem(trees);
+
+    if (TerrainLodNode* lod = selNode->as<TerrainLodNode>())
+        DrawTerrainLod(lod);
+
+    if (InfiniteTerrainNode* inf = selNode->as<InfiniteTerrainNode>())
+        DrawInfiniteTerrain(inf);
+
+    if (TiledTerrainNode* tiled = selNode->as<TiledTerrainNode>())
+    {
+        DrawTiledTerrain(tiled);
+        // the blank-state Create button deletes `tiled` and selects a
+        // replacement node in place (same shape as DrawGrassSystem's
+        // blade-type switch) — selNode is dangling past that point, so
+        // bail out before any of the as<>() checks below touch it again
+        if (m_editor->selected() != selNode)
+        {
+            ImGui::End();
+            return;
+        }
+    }
+
+    if (TerrainPagingNode* paging = selNode->as<TerrainPagingNode>())
+        DrawTerrainPaging(paging);
+
+    if (SkinnedMeshInstance* sk = selNode->as<SkinnedMeshInstance>())
+        DrawSkinnedMesh(sk);
 
     if (MeshInstance* mesh = selNode->as<MeshInstance>())
     {

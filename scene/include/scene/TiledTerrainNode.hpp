@@ -35,6 +35,21 @@ public:
 
     int get_tiles_in_side() const { return m_tilesInSide; }
     float get_patch_len() const { return m_patchLen; }
+    int get_tiles_per_patch() const { return m_tilesPerPatch; }
+    u8 get_default_tile() const { return m_defaultTile; }
+    u32 get_map_w() const { return m_mapW; }
+    u32 get_map_h() const { return m_mapH; }
+    // raw row-major tile IDs, size get_map_w()*get_map_h() — nullptr
+    // before the first load_tilemap() (blank state, no mesh yet either).
+    const u8* tile_data() const { return m_tileMap; }
+    u8 get_tile(u32 x, u32 z) const
+    {
+        return (m_tileMap && x < m_mapW && z < m_mapH) ? m_tileMap[z * m_mapW + x] : m_defaultTile;
+    }
+    // repaints one cell and rebuilds the whole mesh — fine at the map
+    // sizes this editor targets (tens to low hundreds of cells per side),
+    // same "rebuild after every edit" shape as Grass/Tree's own build().
+    void set_tile(u32 x, u32 z, u8 id);
 
 protected:
     void _release_gpu() override { m_terrainMesh.release_gpu(); }

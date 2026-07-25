@@ -24,6 +24,7 @@ bool InfiniteTerrainNode::load_base_heightmap(const char* path, float heightScal
     m_hmW = img.width;
     m_hmH = img.height;
     m_hmScale = heightScale;
+    m_heightmapPath = path;
     delete[] m_heights;
     m_heights = new float[(size_t)m_hmW * m_hmH];
     for (u32 z = 0; z < m_hmH; ++z)

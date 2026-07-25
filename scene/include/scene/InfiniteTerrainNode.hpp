@@ -6,6 +6,7 @@
 
 class Material;
 #include <unordered_map>
+#include <string>
 
 // Infinite terrain that tiles a base heightmap endlessly around the camera.
 // Patches are created on-demand in a ring around the camera, each with LOD
@@ -56,6 +57,20 @@ public:
     // CPU height query at any world position (wraps the base heightmap).
     float height_at(float wx, float wz) const;
 
+    // Blank until a base heightmap is loaded — same check TerrainNode/
+    // TerrainLodNode use via get_mesh(), but this node is a Node3D with no
+    // mesh of its own (patches are child MeshInstances instead).
+    bool has_terrain() const { return m_heights != nullptr; }
+    // Creation params, kept around purely for SceneSerializer reload
+    // (same shape as TerrainNode/TerrainLodNode's own path storage).
+    const std::string& heightmap_path() const { return m_heightmapPath; }
+    float height_scale() const { return m_hmScale; }
+    int visible_half() const { return m_visibleHalf; }
+    int verts_per_patch() const { return m_vertsPerPatch; }
+    float patch_world() const { return m_patchWorld; }
+    float heightmap_world() const { return m_hmWorldSize; }
+    Material* get_material() const { return m_material; }
+
 protected:
     void _update(float dt) override;
     void _release_gpu() override;
@@ -84,6 +99,7 @@ private:
     float m_patchWorld = 64.f;
     float m_hmWorldSize = 1024.f; // world span of one heightmap repetition
     Material* m_material = nullptr;
+    std::string m_heightmapPath;
 
     Vec3 m_camPosition;
 

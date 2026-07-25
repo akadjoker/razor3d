@@ -5,6 +5,7 @@
 #include "scene/Mesh.hpp" // MeshVertex
 #include <coregl/gl_types.hpp>
 #include <functional>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
@@ -137,6 +138,31 @@ public:
     int pages_built_total() const { return m_builtTotal; }
     int lod_of_page(gl::i32 cx, gl::i32 cy) const; // -1 if not resident
 
+    // ── introspection (Inspector editing + SceneSerializer persistence)
+    // — none of these mutate anything, just read back what the setters
+    // above already stored ──
+    int page_size() const { return m_pageSize; }
+    float cell_size() const { return m_cellSize; }
+    float load_radius() const { return m_loadRadius; }
+    float hold_radius() const { return m_holdRadius; }
+    bool bounded() const { return m_bounded; }
+    gl::i32 extent_min_x() const { return m_minX; }
+    gl::i32 extent_min_y() const { return m_minY; }
+    gl::i32 extent_max_x() const { return m_maxX; }
+    gl::i32 extent_max_y() const { return m_maxY; }
+    bool prewarm() const { return m_prewarm; }
+    bool debug_colors() const { return m_debugColors; }
+    float max_pixel_error() const { return m_maxPixelError; }
+    gl::Texture* diffuse_texture() const { return m_diffuse; }
+    gl::Texture* detail_texture() const { return m_detail; }
+    float detail_scale() const { return m_detailScale; }
+    // heightmap path/range — empty path means set_heightmap() was never
+    // called (procedural/flat height_at(), the set_height_function() case
+    // isn't reloadable from data since it's a closure, not a resource)
+    const std::string& heightmap_path() const { return m_heightmapPath; }
+    float heightmap_min_height() const { return m_hmMinHeight; }
+    float heightmap_max_height() const { return m_hmMaxHeight; }
+
     void _update(float dt) override;
     void _release_gpu() override;
 
@@ -205,6 +231,8 @@ private:
     std::vector<float> m_hbufScratch;   // padded height grid, reused per build
     std::vector<float> m_hmData;        // heightmap mode: image heights
     int m_hmW = 0, m_hmH = 0;
+    std::string m_heightmapPath;
+    float m_hmMinHeight = 0.f, m_hmMaxHeight = 100.f;
 
     Vec3 m_camPos = Vec3(0.f, 0.f, 0.f);
     std::unordered_map<gl::u64, Page> m_pages;

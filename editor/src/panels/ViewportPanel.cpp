@@ -15,6 +15,10 @@
 #include <scene/MirrorNode.hpp>
 #include <scene/WayPointNode.hpp>
 #include <scene/ParticleSystemNode.hpp>
+#include <scene/InfiniteTerrainNode.hpp>
+#include <scene/SkinnedMeshInstance.hpp>
+#include <scene/SkinnedMesh.hpp>
+#include <scene/TerrainPagingNode.hpp>
 #include <cmath>
 #include <algorithm>
 #include <cfloat>
@@ -76,6 +80,24 @@ void PickNodeRec(Node* node, const Vec3& origin, const Vec3& dir, float& bestT, 
         if (mi->visible && mi->get_mesh())
         {
             BoundingBox wb = BoundingBox::TransformBoundingBox(mi->get_mesh()->bounds(), mi->get_world_matrix());
+            float t = wb.intersects_ray(origin, dir);
+            if (t >= 0.f && t < bestT)
+            {
+                bestT = t;
+                bestNode = node;
+            }
+        }
+    }
+    else if (SkinnedMeshInstance* sk = node->as<SkinnedMeshInstance>())
+    {
+        // rest-pose bounds (SkinnedMesh::mesh() is the CPU-side bind-pose
+        // geometry — skinning happens GPU-side via the bone palette, so
+        // this doesn't track the live animated pose) — an approximation,
+        // but far better sized than a fixed locator sphere across wildly
+        // different character scales
+        if (sk->visible && sk->get_mesh())
+        {
+            BoundingBox wb = BoundingBox::TransformBoundingBox(sk->get_mesh()->mesh().bounds(), sk->get_world_matrix());
             float t = wb.intersects_ray(origin, dir);
             if (t >= 0.f && t < bestT)
             {
@@ -189,6 +211,38 @@ void PickNodeRec(Node* node, const Vec3& origin, const Vec3& dir, float& bestT, 
             }
         }
     }
+    else if (InfiniteTerrainNode* inf = node->as<InfiniteTerrainNode>())
+    {
+        // Node3D with no mesh of its own (patches are separately-pickable
+        // child MeshInstances) — locator sphere so the node itself is
+        // still selectable even when no patch happens to be near the
+        // cursor, same convention as Grass/Tree/Particle above
+        if (inf->visible)
+        {
+            float t = RaySphereT(origin, dir, inf->get_global_position(), 0.6f);
+            if (t >= 0.f && t < bestT)
+            {
+                bestT = t;
+                bestNode = node;
+            }
+        }
+    }
+    else if (TerrainPagingNode* paging = node->as<TerrainPagingNode>())
+    {
+        // same reasoning as InfiniteTerrainNode above — its pages are
+        // separately-pickable child MeshInstances (non-splat mode) or
+        // drawn directly by the renderer (splat mode), either way the
+        // node itself has no mesh of its own
+        if (paging->visible)
+        {
+            float t = RaySphereT(origin, dir, paging->get_global_position(), 0.6f);
+            if (t >= 0.f && t < bestT)
+            {
+                bestT = t;
+                bestNode = node;
+            }
+        }
+    }
     else if (WayPointNode* wp = node->as<WayPointNode>())
     {
         if (wp->visible)
@@ -281,6 +335,19 @@ struct PaintTreeCommand : EditorCommand
         node->set_trees(before);
         node->build();
     }
+};
+
+// Undoable TerrainLod height-paint stroke — whole-heightmap snapshot
+// before/after (see TerrainLodNode::height_data()), same "one command per
+// drag" shape as PaintGrassCommand/PaintTreeCommand above. Coarser than a
+// clump/tree list, but simplest correct undo for freeform height edits.
+struct PaintTerrainLodCommand : EditorCommand
+{
+    TerrainLodNode* node;
+    std::vector<float> before, after;
+
+    void Do() override { node->set_height_data(after); }
+    void Undo() override { node->set_height_data(before); }
 };
 
 // Same ray-vs-scene hit test Shift+Click uses to move the 3D cursor (mesh
@@ -626,6 +693,8 @@ void ViewportPanel::OnImGui()
         m_shadowCamera.look_at(m_camPos + fwd, up);
         m_shadowCamera.set_perspective(m_camFov, 0.05f, 1000.f);
         m_shadowCamera.set_aspect((float)w / (float)h);
+        m_editor->renderer().update_terrain_cameras(m_editor->scene(), m_camPos, fwd, m_camFov, h);
+        m_editor->renderer().update_skinned_meshes(m_editor->scene());
         m_editor->renderer().draw_shadow_views(m_editor->scene(), &m_shadowCamera);
         m_editor->renderer().update_lights(m_editor->scene());
         m_editor->renderer().capture_water_and_mirrors(m_editor->scene(), view, proj, m_camPos, m_shadowCamera,
@@ -703,6 +772,15 @@ void ViewportPanel::OnImGui()
                     }
                 }
             }
+            else if (SkinnedMeshInstance* skForBounds = selNodeForBounds->as<SkinnedMeshInstance>())
+            {
+                if (skForBounds->get_mesh())
+                {
+                    BoundingBox wb = BoundingBox::TransformBoundingBox(skForBounds->get_mesh()->mesh().bounds(),
+                                                                       skForBounds->get_world_matrix());
+                    m_editor->renderer().draw_wire_box(proj * view, wb.center(), (wb.max - wb.min) * 0.5f);
+                }
+            }
             else if (Camera3D* cam = selNodeForBounds->as<Camera3D>())
             {
                 m_editor->renderer().draw_camera_frustum(proj * view, cam->get_world_matrix(), cam->get_fov(),
@@ -747,6 +825,16 @@ void ViewportPanel::OnImGui()
             {
                 m_editor->renderer().draw_wire_box(proj * view, tsForBounds->get_global_position(),
                                                    Vec3(0.5f, 0.5f, 0.5f), 60, 160, 60);
+            }
+            else if (InfiniteTerrainNode* infForBounds = selNodeForBounds->as<InfiniteTerrainNode>())
+            {
+                m_editor->renderer().draw_wire_box(proj * view, infForBounds->get_global_position(),
+                                                   Vec3(0.6f, 0.6f, 0.6f), 120, 180, 220);
+            }
+            else if (TerrainPagingNode* pagingForBounds = selNodeForBounds->as<TerrainPagingNode>())
+            {
+                m_editor->renderer().draw_wire_box(proj * view, pagingForBounds->get_global_position(),
+                                                   Vec3(0.6f, 0.6f, 0.6f), 220, 180, 120);
             }
             else if (WayPointNode* wpForBounds = selNodeForBounds->as<WayPointNode>())
             {
@@ -1009,7 +1097,65 @@ void ViewportPanel::OnImGui()
             }
         }
 
-        if (!grassPaintTarget && !treePaintTarget && imageHovered && !overNavCube &&
+        // TerrainLod height-paint tool: LMB raises, Shift+LMB lowers,
+        // Ctrl+LMB smooths — applied every frame while held (not throttled
+        // like the scatter brushes above; a sculpt brush needs continuous
+        // feedback), strength scaled by dt so it's rate-independent.
+        TerrainLodNode* terrainLodPaintTarget = nullptr;
+        if (m_editor->terrainlod_paint_active())
+            if (Node* sel = m_editor->selected())
+                terrainLodPaintTarget = sel->as<TerrainLodNode>();
+
+        if (terrainLodPaintTarget && imageHovered && !overNavCube && !ImGuizmo::IsOver() &&
+            !ImGuizmo::IsUsing() && ImGui::IsMouseDown(ImGuiMouseButton_Left))
+        {
+            ImVec2 mouse = ImGui::GetMousePos();
+            Vec3 rayOrigin, rayDir;
+            ScreenToRay(view, proj, mouse.x - imgPos.x, mouse.y - imgPos.y, w, h, rayOrigin, rayDir);
+            Vec3 hitPoint = RaycastWorldHit(m_editor->scene(), rayOrigin, rayDir);
+
+            if (ImGui::IsMouseClicked(ImGuiMouseButton_Left))
+            {
+                m_terrainLodStrokeActive = true;
+                int n = terrainLodPaintTarget->height_map_size();
+                const float* hd = terrainLodPaintTarget->height_data();
+                m_terrainLodStrokeBeforeHeights.assign(hd, hd + (size_t)n * n);
+            }
+
+            float radius = m_editor->terrainlod_brush_radius();
+            float dt = ImGui::GetIO().DeltaTime;
+            if (ImGui::GetIO().KeyCtrl)
+                terrainLodPaintTarget->smooth_area(hitPoint.x, hitPoint.z, radius,
+                                                   m_editor->terrainlod_smooth_iterations());
+            else
+            {
+                float delta = m_editor->terrainlod_brush_strength() * dt;
+                if (ImGui::GetIO().KeyShift) delta = -delta;
+                terrainLodPaintTarget->modify_height(hitPoint.x, hitPoint.z, delta, radius);
+            }
+        }
+
+        if (m_terrainLodStrokeActive && ImGui::IsMouseReleased(ImGuiMouseButton_Left))
+        {
+            m_terrainLodStrokeActive = false;
+            if (terrainLodPaintTarget)
+            {
+                int n = terrainLodPaintTarget->height_map_size();
+                const float* hd = terrainLodPaintTarget->height_data();
+                std::vector<float> after(hd, hd + (size_t)n * n);
+                if (after != m_terrainLodStrokeBeforeHeights)
+                {
+                    PaintTerrainLodCommand* cmd = new PaintTerrainLodCommand();
+                    cmd->node = terrainLodPaintTarget;
+                    cmd->before = m_terrainLodStrokeBeforeHeights;
+                    cmd->after = after;
+                    // already applied live during the stroke — record without re-applying (see TransformCommand)
+                    m_editor->commands().Execute(cmd);
+                }
+            }
+        }
+
+        if (!grassPaintTarget && !treePaintTarget && !terrainLodPaintTarget && imageHovered && !overNavCube &&
             ImGui::IsMouseClicked(ImGuiMouseButton_Left) &&
             ImGui::GetIO().KeyShift && !ImGui::GetIO().KeyAlt && !ImGuizmo::IsOver() && !ImGuizmo::IsUsing())
         {
@@ -1021,8 +1167,8 @@ void ViewportPanel::OnImGui()
             ScreenToRay(view, proj, mouse.x - imgPos.x, mouse.y - imgPos.y, w, h, rayOrigin, rayDir);
             m_editor->set_cursor_pos(RaycastWorldHit(m_editor->scene(), rayOrigin, rayDir));
         }
-        else if (!grassPaintTarget && !treePaintTarget && imageHovered && !overNavCube &&
-                 ImGui::IsMouseClicked(ImGuiMouseButton_Left) &&
+        else if (!grassPaintTarget && !treePaintTarget && !terrainLodPaintTarget && imageHovered &&
+                 !overNavCube && ImGui::IsMouseClicked(ImGuiMouseButton_Left) &&
                  !ImGui::GetIO().KeyAlt && !ImGuizmo::IsOver() && !ImGuizmo::IsUsing())
         {
             ImVec2 mouse = ImGui::GetMousePos();

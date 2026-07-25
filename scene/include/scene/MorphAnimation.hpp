@@ -81,6 +81,18 @@ public:
 
     void update(float dt);
 
+    // Scrub support: force the current clip to an exact time, dropping any
+    // in-progress crossfade first — a scrub bar wants "this exact pose",
+    // not "70% faded into whatever was playing before it". No-op if
+    // nothing is playing (play() a clip first).
+    void seek(float t)
+    {
+        if (m_current.clip) m_current.time = t;
+        m_previous.clip = nullptr;
+        m_blendT = 1.f;
+    }
+    float time() const { return m_current.time; }
+
     // blends framePos/frameNrm into `work` (position+normal only — uv/
     // tangent are left untouched, the caller pre-fills those once from the
     // base mesh). `work` must already be sized to kf.vertex_count().

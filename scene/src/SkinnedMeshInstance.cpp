@@ -34,6 +34,14 @@ void SkinnedMeshInstance::_update(float dt)
     m_shared->skeleton().evaluate(m_locals.data(), m_globals.data(), m_palette.data());
 }
 
+void SkinnedMeshInstance::seek(float t)
+{
+    if (!m_shared || m_locals.empty()) return;
+    if (m_player.layer_count() > 0) m_player.layer(0).seek(t);
+    m_player.update(0.f, m_locals.data()); // dt=0: re-evaluate at the new time without advancing
+    m_shared->skeleton().evaluate(m_locals.data(), m_globals.data(), m_palette.data());
+}
+
 void SkinnedMeshInstance::_release_gpu()
 {
     if (m_shared) m_shared->release_gpu();

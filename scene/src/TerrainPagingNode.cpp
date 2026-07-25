@@ -105,6 +105,9 @@ TerrainPagingNode& TerrainPagingNode::set_heightmap(const char* path, float minH
 
     m_hmW = (int)img.width;
     m_hmH = (int)img.height;
+    m_heightmapPath = path;
+    m_hmMinHeight = minHeight;
+    m_hmMaxHeight = maxHeight;
     m_hmData.resize((size_t)m_hmW * m_hmH);
     for (int y = 0; y < m_hmH; ++y)
         for (int x = 0; x < m_hmW; ++x)

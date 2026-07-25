@@ -24,10 +24,21 @@ bool MorphMeshInstance::get_tag_transform(const char* tagName, Mat4& out) const
 
 void MorphMeshInstance::_update(float dt)
 {
+    if (!m_animate) return;
     Mesh* mesh = get_mesh();
     if (!mesh || m_work.empty()) return;
 
     m_animator.update(dt);
+    m_animator.write_vertices(m_keyframes, m_work);
+    mesh->update_vertices(m_work.data(), (u32)m_work.size());
+}
+
+void MorphMeshInstance::seek(float t)
+{
+    Mesh* mesh = get_mesh();
+    if (!mesh || m_work.empty()) return;
+
+    m_animator.seek(t);
     m_animator.write_vertices(m_keyframes, m_work);
     mesh->update_vertices(m_work.data(), (u32)m_work.size());
 }

@@ -14,6 +14,14 @@ struct AssetEntry
 {
     std::string name;         // key it's registered under in AssetManager — never the raw filename (see AssetImporter)
     std::string relativePath; // relative to <root>/<assets_dir()>
+    // only meaningful when this entry is a .anim file: the SkinnedMesh
+    // asset `name` it should be merged into via AssetManager::loadAnimation()
+    // — set from the Inspector's "Attach Animation" action (see
+    // DrawSkinnedMesh in InspectorPanel.cpp), applied by AssetImporter::
+    // LoadProjectAssets() on project open, AFTER every mesh asset is
+    // loaded (an anim file has no meaning without its target mesh already
+    // resident). Empty for every other asset type.
+    std::string targetMeshAsset;
 };
 
 // A project = a root folder + an ordered list of scene files + which one is
