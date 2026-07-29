@@ -170,6 +170,9 @@ bool SceneRenderer::init()
     if (!loadStage(m_mirror, gl::PipelineStage::VERTEX, kMirrorVS) ||
         !loadStage(m_mirror, gl::PipelineStage::FRAGMENT, kMirrorFS) || !m_mirror.Link())
         return false;
+    if (!loadStage(m_lightmap, gl::PipelineStage::VERTEX, kLmVS) ||
+        !loadStage(m_lightmap, gl::PipelineStage::FRAGMENT, kLmFS) || !m_lightmap.Link())
+        return false;
 
     m_locModel = m_forward.GetLocation("u_model");
     m_locViewProj = m_forward.GetLocation("u_viewProj");
@@ -222,6 +225,20 @@ bool SceneRenderer::init()
     m_bsp.Bind();
     m_bsp.SetInt("u_diffuse", 0);
     m_bsp.SetInt("u_detail", 6);
+
+    m_locLmModel = m_lightmap.GetLocation("u_model");
+    m_locLmViewProj = m_lightmap.GetLocation("u_viewProj");
+    m_locLmView = m_lightmap.GetLocation("u_view");
+    m_locLmClipPlane = m_lightmap.GetLocation("u_clipPlane");
+    m_locLmLightDir = m_lightmap.GetLocation("u_lightDir");
+    m_locLmCameraPos = m_lightmap.GetLocation("u_cameraPos");
+    m_locLmBaseColor = m_lightmap.GetLocation("u_baseColor");
+    m_locLmMetallic = m_lightmap.GetLocation("u_metallic");
+    m_locLmRoughness = m_lightmap.GetLocation("u_roughness");
+    m_lightmap.Bind();
+    m_lightmap.SetInt("u_albedo", 0);
+    m_lightmap.SetInt("u_normalMap", 1);
+    m_lightmap.SetInt("u_lightmap", 7);
 
     if (!loadStage(m_pointDepth, gl::PipelineStage::VERTEX, kPointDepthVS) ||
         !loadStage(m_pointDepth, gl::PipelineStage::FRAGMENT, kPointDepthFS) ||
@@ -447,6 +464,7 @@ void SceneRenderer::release()
     m_mirror.Release();
     m_reflective.Release();
     m_pbr.Release();
+    m_lightmap.Release();
     m_oceanShader.Release();
     m_sky.Release();
     m_skyboxShader.Release();
@@ -1605,6 +1623,16 @@ void SceneRenderer::draw_view(Scene& scene, const RenderView& v)
         }
     }
 
+    // lightmapped-pass per-view uniforms — no CSM/shadow uniforms at all,
+    // see kLmFS's own doc comment for why
+    m_lightmap.Bind();
+    m_lightmap.SetMat4(m_locLmViewProj, vp.x);
+    m_lightmap.SetMat4(m_locLmView, v.view.x);
+    m_lightmap.SetVec3(m_locLmLightDir, m_lightDir.x, m_lightDir.y, m_lightDir.z);
+    m_lightmap.SetVec3(m_locLmCameraPos, v.cam_pos.x, v.cam_pos.y, v.cam_pos.z);
+    m_lightmap.SetVec4(m_locLmClipPlane, v.clip_plane.x, v.clip_plane.y, v.clip_plane.z,
+                       v.clip_plane.w);
+
     // groups (not items) sorted by which shader they need — a handful of
     // groups, not every item, so same-shader groups stay contiguous and
     // there are at most 2 shader switches for the whole pass (not one per
@@ -1615,11 +1643,13 @@ void SceneRenderer::draw_view(Scene& scene, const RenderView& v)
     {
         Forward,
         Pbr,
-        Reflective
+        Reflective,
+        Lightmap
     };
     auto shaderOf = [this](const MaterialGroup& g) {
         Material* mat = g.material;
         if (!mat) return GroupShader::Forward;
+        if (mat->lightmap) return GroupShader::Lightmap;
         ReflectiveMaterial* refl = mat->as<ReflectiveMaterial>();
         if (refl && (m_skybox || refl->env_gpu_ready)) return GroupShader::Reflective;
         if (mat->as<PBRMaterial>()) return GroupShader::Pbr;
@@ -1648,6 +1678,8 @@ void SceneRenderer::draw_view(Scene& scene, const RenderView& v)
                 m_reflective.Bind();
             else if (want == GroupShader::Pbr)
                 m_pbr.Bind();
+            else if (want == GroupShader::Lightmap)
+                m_lightmap.Bind();
             else
                 m_forward.Bind();
             boundShader = want;
@@ -1689,6 +1721,21 @@ void SceneRenderer::draw_view(Scene& scene, const RenderView& v)
             m_pbr.SetFloat(m_locPbrRoughness, pbr->roughness);
             gl::Renderer::SetCull(pbr->double_sided ? gl::CullMode::NONE : gl::CullMode::BACK);
         }
+        else if (want == GroupShader::Lightmap)
+        {
+            PBRMaterial* pbr = mat ? mat->as<PBRMaterial>() : nullptr;
+            gl::Texture* albedo = (mat && mat->diffuse) ? mat->diffuse : &m_white;
+            albedo->Bind(0);
+            gl::Texture* normalMap = (pbr && pbr->normal_map) ? pbr->normal_map : &m_flatNormal;
+            normalMap->Bind(1);
+            gl::Texture* lightmap = (mat && mat->lightmap) ? mat->lightmap : &m_white;
+            lightmap->Bind(7);
+            Vec3 color = mat ? mat->base_color : Vec3(1.f, 1.f, 1.f);
+            m_lightmap.SetVec3(m_locLmBaseColor, color.x, color.y, color.z);
+            m_lightmap.SetFloat(m_locLmMetallic, pbr ? pbr->metallic : 0.f);
+            m_lightmap.SetFloat(m_locLmRoughness, pbr ? pbr->roughness : 1.f);
+            gl::Renderer::SetCull((mat && mat->double_sided) ? gl::CullMode::NONE : gl::CullMode::BACK);
+        }
         else
         {
             Vec3 color = mat ? mat->base_color : Vec3(0.8f, 0.5f, 0.35f);
@@ -1709,6 +1756,8 @@ void SceneRenderer::draw_view(Scene& scene, const RenderView& v)
                 m_reflective.SetMat4(m_locRModel, item.world.x);
             else if (want == GroupShader::Pbr)
                 m_pbr.SetMat4(m_locPbrModel, item.world.x);
+            else if (want == GroupShader::Lightmap)
+                m_lightmap.SetMat4(m_locLmModel, item.world.x);
             else
                 m_forward.SetMat4(m_locModel, item.world.x);
             item.vao->Bind();

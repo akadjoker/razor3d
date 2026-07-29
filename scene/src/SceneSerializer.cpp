@@ -1339,6 +1339,11 @@ MeshInstance* CreateAssetMeshInstance(Node* parent, const std::string& name, con
     MeshInstance* inst = parent->create_child<MeshInstance>(name);
     inst->set_mesh(mesh);
     inst->set_asset_name(assetName);
+    // baked lightmap already encodes static occlusion — no need to also
+    // cast a dynamic cascade shadow (matches BSP's own precedent: lightmapped
+    // geometry never enters draw_shadow_views). Still user-overridable via
+    // the Inspector's own "Cast Shadow" checkbox.
+    if (mesh->has_lightmap_uvs()) inst->cast_shadow = false;
     return inst;
 }
 

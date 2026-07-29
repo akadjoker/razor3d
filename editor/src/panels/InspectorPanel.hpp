@@ -29,6 +29,7 @@ private:
     void DrawTreeSystem(class TreeSystemNode* trees);
     void DrawMesh(class MeshInstance* mesh);
     void DrawMaterial(class MeshInstance* mesh);
+    void DrawLightmapBaker(class MeshInstance* mesh); // only shown once mesh->get_mesh()->has_lightmap_uvs()
     void DrawMeshFlags(class MeshInstance* mesh);
     void DrawCamera(class Camera3D* camera);
     void DrawLight(class LightNode* light);

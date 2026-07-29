@@ -17,18 +17,22 @@ class Material;
 // Format (little-endian): MESH magic + version, then chunks of
 // [u32 id][u32 length][payload]:
 //   MATS — material table (name, diffuse, specular, shininess, textures;
-//          version >= 200 additionally has kind/extra0/extra1/normal_map —
-//          see MaterialDesc below)
+//          version >= 200 additionally has kind/extra0/extra1/normal_map;
+//          version >= 300 additionally has lightmap_texture — see
+//          MaterialDesc below)
 //   SKEL — skeleton (skipped here; skinned meshes come later)
 //   BUFF — one surface: material index, flags, then nested VRTS
-//          (pos/normal/uv) and IDXS (u32) chunks, SKIN when skinned
+//          (pos/normal/uv), IDXS (u32), and (version >= 300, optional)
+//          LMUV (lightmap UV2, one Vec2 per vertex, same order as VRTS)
+//          chunks, SKIN when skinned
 class MeshLoader
 {
 public:
     // What the file says about each material slot. The game maps the
     // texture names to real textures (AssetManager) and builds Materials.
     // kind/extra0/extra1/normal_map are only present in files saved at
-    // version >= 200 (MeshLoader::save always writes this version); older
+    // version >= 200; lightmap_texture only in files saved at version >=
+    // 300 (MeshLoader::save always writes the current version); older
     // files default to kind=Basic and leave them at zero/empty.
     // kind: 0 = Basic, 1 = Reflective (extra0 = reflectivity), 2 = PBR
     // (extra0 = metallic, extra1 = roughness, normal_map = its texture).
@@ -43,6 +47,7 @@ public:
         float extra0 = 0.f;
         float extra1 = 0.f;
         std::string normal_map;
+        std::string lightmap_texture; // baked lightmap (version >= 300), empty = none
     };
 
     // Fills `out` with one surface per BUFF chunk (material_slot = the

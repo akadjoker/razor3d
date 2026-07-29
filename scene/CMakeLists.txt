@@ -35,6 +35,7 @@ add_library(scene STATIC
     src/SceneOctree.cpp
     src/Collision.cpp
     src/MeshCollision.cpp
+    src/LightmapBaker.cpp
     src/World.cpp
     src/LensFlareNode.cpp
     src/ByteArray.cpp

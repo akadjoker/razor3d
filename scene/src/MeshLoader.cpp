@@ -15,13 +15,17 @@
 // chunk ids — must match exporter/src/MeshFormat.hpp
 static const u32 kMeshMagic = 0x4D455348; // "MESH"
 // exporter's MESH_VERSION is 100 ("v1.00", no per-material kind/PBR
-// fields); 200 adds kind/extra0/extra1/normal_map to every MATS entry
+// fields); 200 adds kind/extra0/extra1/normal_map to every MATS entry;
+// 300 adds a per-material lightmap_texture name plus an optional nested
+// LMUV chunk inside BUFF (lightmap UV2, one Vec2 per vertex)
 static const u32 kMeshVersion2 = 200;
+static const u32 kMeshVersion3 = 300;
 static const u32 kChunkMats = 0x4D415453; // "MATS"
 static const u32 kChunkBuff = 0x42554646; // "BUFF"
 static const u32 kChunkVrts = 0x56525453; // "VRTS"
 static const u32 kChunkIdxs = 0x49445853; // "IDXS"
 static const u32 kChunkSkel = 0x534B454C; // "SKEL"
+static const u32 kChunkLmuv = 0x4C4D5556; // "LMUV"
 
 // the file stores null-terminated strings (ByteArray::readString is
 // length-prefixed, so read byte by byte here)
@@ -69,6 +73,10 @@ static bool parseMaterials(scene::ByteArray& in, std::vector<MeshLoader::Materia
             if (!in.readF32(mat.extra0)) return false;
             if (!in.readF32(mat.extra1)) return false;
             if (!readCString(in, mat.normal_map)) return false;
+        }
+        if (version >= kMeshVersion3)
+        {
+            if (!readCString(in, mat.lightmap_texture)) return false;
         }
         out.push_back(mat);
     }
@@ -125,6 +133,12 @@ static void buildMaterials(const std::string& path, const std::vector<MeshLoader
             mat->diffuse = assets::AssetManager::instance().loadTexture(d.textures[0].c_str(),
                                                                         texPath.c_str());
         }
+        if (!d.lightmap_texture.empty())
+        {
+            std::string lmPath = dir + d.lightmap_texture;
+            mat->lightmap = assets::AssetManager::instance().loadTexture(d.lightmap_texture.c_str(),
+                                                                         lmPath.c_str());
+        }
         mats.push_back(mat);
     }
     out.set_owned_materials(std::move(mats));
@@ -132,7 +146,8 @@ static void buildMaterials(const std::string& path, const std::vector<MeshLoader
 
 // one BUFF chunk = one surface, appended to the accumulated arrays
 static bool parseBuffer(scene::ByteArray& in, u32 chunkEnd, std::vector<MeshVertex>& verts,
-                        std::vector<u32>& indices, Mesh& mesh)
+                        std::vector<u32>& indices, std::vector<Vec2>& lmuvs, bool& hasAnyLmuv,
+                        Mesh& mesh)
 {
     u32 materialIndex = 0, flags = 0;
     if (!in.readU32(materialIndex) || !in.readU32(flags)) return false;
@@ -140,6 +155,7 @@ static bool parseBuffer(scene::ByteArray& in, u32 chunkEnd, std::vector<MeshVert
     const u32 baseVertex = (u32)verts.size();
     const u32 firstIndex = (u32)indices.size();
     Vec3 mn(1e30f, 1e30f, 1e30f), mx(-1e30f, -1e30f, -1e30f);
+    std::vector<Vec2> localLmuv; // only filled if this BUFF has a nested LMUV chunk
 
     while (in.cursor() + 8 <= chunkEnd)
     {
@@ -185,12 +201,32 @@ static bool parseBuffer(scene::ByteArray& in, u32 chunkEnd, std::vector<MeshVert
                 for (u32 i = 0; i < n; ++i)
                     indices[base + i] += baseVertex;
         }
+        else if (id == kChunkLmuv)
+        {
+            u32 n = 0;
+            if (!in.readU32(n)) return false;
+            std::vector<float> raw2((size_t)n * 2);
+            if (!in.readF32Array(raw2.data(), n * 2)) return false;
+            localLmuv.resize(n);
+            for (u32 i = 0; i < n; ++i)
+                localLmuv[i] = Vec2(raw2[(size_t)i * 2], raw2[(size_t)i * 2 + 1]);
+        }
         else
         {
             // SKIN and anything newer: skip (static loading for now)
             in.setCursor(subEnd);
         }
         if (in.cursor() != subEnd) in.setCursor(subEnd);
+    }
+
+    // keep lmuvs aligned 1:1 with verts even for BUFFs with no LMUV chunk
+    // (padded with zero UVs) — set_lightmap_uvs() needs one entry per vertex
+    const u32 localVertCount = (u32)verts.size() - baseVertex;
+    lmuvs.resize(verts.size());
+    if (!localLmuv.empty() && (u32)localLmuv.size() == localVertCount)
+    {
+        for (u32 i = 0; i < localVertCount; ++i) lmuvs[baseVertex + i] = localLmuv[i];
+        hasAnyLmuv = true;
     }
 
     mesh.add_surface(firstIndex, (u32)indices.size() - firstIndex, (int)materialIndex,
@@ -217,6 +253,8 @@ bool MeshLoader::load(const char* path, Mesh& out, std::vector<MaterialDesc>* ma
 
     std::vector<MeshVertex> verts;
     std::vector<u32> indices;
+    std::vector<Vec2> lmuvs;
+    bool hasAnyLmuv = false;
     std::vector<MaterialDesc> descs; // always captured, regardless of `materials`
     int buffers = 0;
 
@@ -231,7 +269,7 @@ bool MeshLoader::load(const char* path, Mesh& out, std::vector<MaterialDesc>* ma
             ok = parseMaterials(data, descs, version);
         else if (id == kChunkBuff)
         {
-            ok = parseBuffer(data, chunkEnd, verts, indices, out);
+            ok = parseBuffer(data, chunkEnd, verts, indices, lmuvs, hasAnyLmuv, out);
             ++buffers;
         }
         else if (id == kChunkSkel)
@@ -264,6 +302,8 @@ bool MeshLoader::load(const char* path, Mesh& out, std::vector<MaterialDesc>* ma
     for (const Surface& s : surfaces)
         out.add_surface(s.first_index, s.index_count, s.material_slot, s.bounds);
     out.compute_tangents();
+    if (hasAnyLmuv && lmuvs.size() == verts.size())
+        out.set_lightmap_uvs(lmuvs.data(), (u32)lmuvs.size());
 
     // Only build+texture Mesh's own owned materials when the caller ISN'T
     // about to build its own from `descs` (see buildMaterials's doc
@@ -320,10 +360,13 @@ bool MeshLoader::save(const char* path, const Mesh& mesh, const std::vector<Mate
         return false;
     }
 
+    const std::vector<Vec2>& lmuvs = mesh.lightmap_uvs();
+    const bool hasLmuv = mesh.has_lightmap_uvs() && lmuvs.size() == verts.size();
+
     scene::ByteArray out;
     out.setBigEndian(false);
     out.writeU32(kMeshMagic);
-    out.writeU32(kMeshVersion2);
+    out.writeU32(kMeshVersion3);
 
     // MATS
     {
@@ -370,6 +413,10 @@ bool MeshLoader::save(const char* path, const Mesh& mesh, const std::vector<Mate
             out.writeF32(extra0);
             out.writeF32(extra1);
             writeCString(out, normalMapName);
+
+            std::string lightmapTexName =
+                (mat && mat->lightmap) ? assets::AssetManager::instance().nameForTexture(mat->lightmap) : std::string();
+            writeCString(out, lightmapTexName);
         }
         endChunk(out, start);
     }
@@ -384,6 +431,7 @@ bool MeshLoader::save(const char* path, const Mesh& mesh, const std::vector<Mate
     for (const Surface& s : surfaces)
     {
         std::vector<MeshVertex> localVerts;
+        std::vector<Vec2> localLmuv;
         std::vector<u32> localIndices;
         localIndices.reserve(s.index_count);
         std::unordered_map<u32, u32> globalToLocal;
@@ -399,6 +447,7 @@ bool MeshLoader::save(const char* path, const Mesh& mesh, const std::vector<Mate
                 local = (u32)localVerts.size();
                 globalToLocal.emplace(g, local);
                 localVerts.push_back(verts[g]);
+                if (hasLmuv) localLmuv.push_back(lmuvs[g]);
             }
             else
             {
@@ -433,6 +482,17 @@ bool MeshLoader::save(const char* path, const Mesh& mesh, const std::vector<Mate
             for (u32 idx : localIndices)
                 out.writeU32(idx);
             endChunk(out, idxsStart);
+        }
+        if (hasLmuv)
+        {
+            u32 lmuvStart = beginChunk(out, kChunkLmuv);
+            out.writeU32((u32)localLmuv.size());
+            for (const Vec2& uv : localLmuv)
+            {
+                out.writeF32(uv.x);
+                out.writeF32(uv.y);
+            }
+            endChunk(out, lmuvStart);
         }
 
         endChunk(out, buffStart);

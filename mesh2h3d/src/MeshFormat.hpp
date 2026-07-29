@@ -22,6 +22,11 @@ constexpr u32 CHUNK_IDXS = 0x49445853; // "IDXS"
 constexpr u32 CHUNK_SKIN = 0x534B494E; // "SKIN"
 constexpr u32 CHUNK_SKEL = 0x534B454C; // "SKEL"
 constexpr u32 CHUNK_TANG = 0x54414E47; // "TANG" - Tangents/Bitangents
+// Runtime format v300 (scene/src/MeshLoader.cpp) adds this nested-in-BUFF
+// chunk (lightmap UV2, one Vec2 per vertex) plus a per-material
+// lightmap_texture name in MATS — not yet emitted by this tool, kept here
+// only so a future exporter agrees with the runtime reader's byte layout.
+constexpr u32 CHUNK_LMUV = 0x4C4D5556; // "LMUV" - Lightmap UV2
 
 // Animation format
 constexpr u32 ANIM_MAGIC = 0x414E494D;   // "ANIM"

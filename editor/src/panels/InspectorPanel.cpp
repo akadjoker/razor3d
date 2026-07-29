@@ -40,7 +40,11 @@
 #include <scene/PBRMaterial.hpp>
 #include <scene/AssetManager.hpp>
 #include <scene/SceneSerializer.hpp>
+#include <scene/MeshLoader.hpp>
+#include <scene/LightmapBaker.hpp>
+#include <scene/Pixmap.hpp>
 #include <coregl/gl_texture.hpp>
+#include <coregl/gl_log.hpp>
 #include <cstdio>
 #include <algorithm>
 
@@ -336,6 +340,108 @@ void InspectorPanel::DrawMaterial(MeshInstance* mesh)
     }
 
     ImGuiPropertyGrid::End();
+}
+
+// Only shown once mesh->get_mesh()->has_lightmap_uvs() (a Blender-exported
+// mesh with a lightmap UV2 layout — see the project's Blender addon,
+// blender/io_h3d/). Computes AO + sun-visibility via LightmapBaker, saves
+// the result as a project texture asset (AssetManager::loadTexture, so
+// MeshLoader::save()'s own nameForTexture() lookup can find it), then
+// re-saves the mesh itself through Editor::SaveMeshInstanceAsH3D (same
+// path the AssetsPanel's own "Save as .h3d" action uses) so the bake
+// survives a project reload.
+void InspectorPanel::DrawLightmapBaker(MeshInstance* mesh)
+{
+    Mesh* m = mesh->get_mesh();
+    if (!m || !m->has_lightmap_uvs()) return;
+
+    // Sliced across frames via LightmapBakeJob::Step() (see its own doc
+    // comment) instead of one blocking call or a background thread —
+    // keeps the editor responsive without introducing this codebase's
+    // first std::thread. `baking`/`job`/`bakingBaseName` persist across
+    // frames the same way lastMesh/settings do everywhere else in this
+    // file (function-local statics, not InspectorPanel members).
+    static MeshInstance* lastMesh = nullptr;
+    static LightmapBakeSettings settings;
+    static LightmapBakeJob job;
+    static bool baking = false;
+    static std::string bakingBaseName;
+
+    if (mesh != lastMesh && !baking)
+    {
+        lastMesh = mesh;
+        settings = LightmapBakeSettings();
+    }
+
+    ImGui::SeparatorText("Lightmap Bake");
+
+    if (baking)
+    {
+        ImGui::ProgressBar(job.progress(), ImVec2(-FLT_MIN, 0));
+        if (!job.Step(8.f)) // ~half a 60fps frame's budget, leaves room for the rest of the UI
+        {
+            const std::vector<gl::u8>& pixels = job.Finish();
+            Project* project = m_editor->project();
+            if (!project)
+            {
+                gl::Log::Error("Bake Lightmap: no project open");
+            }
+            else
+            {
+                std::string texAssetName = project->AddAsset(bakingBaseName + "_lightmap.png");
+                std::string texPath = project->asset_path(project->assets().back());
+
+                scene::Pixmap pixmap(settings.resolution, settings.resolution, 4, (unsigned char*)pixels.data());
+                if (!pixmap.save(texPath.c_str()))
+                {
+                    gl::Log::Error("Bake Lightmap: failed to write '%s'", texPath.c_str());
+                    project->assets().pop_back();
+                }
+                else
+                {
+                    gl::Texture* lmTex =
+                        assets::AssetManager::instance().loadTexture(texAssetName.c_str(), texPath.c_str());
+                    for (Material* mat : mesh->get_materials())
+                        if (mat) mat->lightmap = lmTex;
+                    mesh->cast_shadow = false;
+
+                    m_editor->SaveMeshInstanceAsH3D(mesh); // re-saves + reloads + re-points mesh->set_mesh()
+                }
+            }
+            baking = false;
+            lastMesh = nullptr; // mesh's underlying Mesh* just changed
+        }
+        return; // hide settings/button while a bake is in flight
+    }
+
+    ImGuiPropertyGrid::Begin("lightmap_bake_grid");
+    ImGuiPropertyGrid::Label("Resolution");
+    ImGui::DragInt("##lm_resolution", &settings.resolution, 16.f, 32, 4096);
+    ImGuiPropertyGrid::Label("AO Samples");
+    ImGui::DragInt("##lm_ao_samples", &settings.ao_samples, 1.f, 1, 256);
+    ImGuiPropertyGrid::Label("AO Floor");
+    ImGui::DragFloat("##lm_ao_floor", &settings.ao_floor, 0.01f, 0.f, 1.f);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Minimum brightness for fully-occluded corners — this bake has no\nindirect bounce, so 0 reads as flat black; raise this to fake some back in.");
+    ImGuiPropertyGrid::End();
+
+    if (ImGui::Button("Bake Lightmap", ImVec2(-FLT_MIN, 0)))
+    {
+        Vec3 sunDir = TimeOfDayToLightDir(m_editor->scene_settings().time_of_day);
+        Vec3 ambient = m_editor->scene_settings().ambient_color;
+        if (job.Begin(m_editor->scene(), mesh, sunDir, ambient, settings))
+        {
+            baking = true;
+            bakingBaseName = !mesh->get_asset_name().empty()       ? mesh->get_asset_name()
+                            : !mesh->get_primitive_name().empty() ? mesh->get_primitive_name()
+                                                                    : mesh->get_name();
+            if (bakingBaseName.empty()) bakingBaseName = "mesh";
+        }
+        else
+        {
+            gl::Log::Error("Bake Lightmap: failed to start (mesh has no lightmap UVs?)");
+        }
+    }
 }
 
 // Shown only while a MeshInstance has no mesh yet (e.g. freshly created via
@@ -2140,6 +2246,7 @@ void InspectorPanel::OnImGui()
     {
         DrawMesh(mesh);
         DrawMaterial(mesh);
+        DrawLightmapBaker(mesh);
         DrawMeshFlags(mesh);
         // see the dynamic_cast comment on SceneSerializer::SaveNode's
         // identical check — MorphMeshInstance has no own NodeType on

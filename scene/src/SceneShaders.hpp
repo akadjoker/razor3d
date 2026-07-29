@@ -76,6 +76,144 @@ void main()
 }
 )";
 
+// ── lightmapped PBR forward pass: same Cook-Torrance direct-sun term as
+// kPbrVS/FS (normal map, metallic/roughness — Sponza's own materials need
+// this, a flat diffuse×lightmap pass would lose all their normal-mapped
+// detail), but with the CSM shadow sample dropped entirely (shadowFactor
+// hardcoded to 1.0 — that sampling cost/harshness on huge static scenes is
+// exactly what baking a lightmap is meant to avoid) and the baked lightmap
+// added on top as indirect GI, replacing the plain `u_ambient` term.
+// Independent shader program, NOT shared with kSkinnedVS (skinned meshes
+// never carry lightmaps) — a shared-program attribute-layout mismatch
+// between kFwdVS/kSkinnedVS broke shader linking once, keeping this fully
+// separate avoids that class of bug entirely. ──
+static const char* kLmVS = R"(
+layout(location = 0) in vec3 a_position;
+layout(location = 1) in vec3 a_normal;
+layout(location = 2) in vec4 a_tangent;
+layout(location = 3) in vec2 a_uv;
+layout(location = 4) in vec2 a_uv2;
+uniform mat4 u_model;
+uniform mat4 u_viewProj;
+uniform mat4 u_view;
+uniform vec4 u_clipPlane;
+out vec3 v_normal;
+out vec3 v_normalView; // SSAO G-buffer (COLOR1), same convention as kFwdVS
+out vec3 v_tangent;
+out float v_tangentSign;
+out vec2 v_uv;
+out vec2 v_uv2;
+out vec3 v_worldPos;
+CLIP_VARYING
+void main()
+{
+    vec4 worldPos = u_model * vec4(a_position, 1.0);
+    v_worldPos = worldPos.xyz;
+    v_normal = normalize(mat3(u_model) * a_normal);
+    v_normalView = normalize(mat3(u_view) * v_normal);
+    v_tangent = normalize(mat3(u_model) * a_tangent.xyz);
+    v_tangentSign = a_tangent.w;
+    v_uv = a_uv;
+    v_uv2 = a_uv2;
+    CLIP_SETUP(dot(worldPos, u_clipPlane));
+    gl_Position = u_viewProj * worldPos;
+}
+)";
+
+static const char* kLmFS = R"(
+in vec3 v_normal;
+in vec3 v_normalView;
+in vec3 v_tangent;
+in float v_tangentSign;
+in vec2 v_uv;
+in vec2 v_uv2;
+in vec3 v_worldPos;
+layout(location = 0) out vec4 OutColor;
+layout(location = 1) out vec4 OutNormal;
+
+uniform vec3 u_baseColor;
+uniform sampler2D u_albedo;
+uniform sampler2D u_normalMap; // tangent-space, flat (0.5,0.5,1) when unbound
+uniform sampler2D u_lightmap;  // baked indirect GI, sampled via v_uv2
+uniform float u_metallic;
+uniform float u_roughness;
+uniform vec3 u_lightDir;
+uniform vec3 u_cameraPos;
+CLIP_VARYING
+
+float DistributionGGX(vec3 N, vec3 H, float roughness)
+{
+    float a = roughness * roughness;
+    float a2 = a * a;
+    float NdotH = max(dot(N, H), 0.0);
+    float NdotH2 = NdotH * NdotH;
+    float denom = (NdotH2 * (a2 - 1.0) + 1.0);
+    return a2 / (3.14159265 * denom * denom + 1e-5);
+}
+
+float GeometrySchlickGGX(float NdotV, float roughness)
+{
+    float r = roughness + 1.0;
+    float k = (r * r) / 8.0;
+    return NdotV / (NdotV * (1.0 - k) + k);
+}
+
+float GeometrySmith(float NdotV, float NdotL, float roughness)
+{
+    return GeometrySchlickGGX(NdotV, roughness) * GeometrySchlickGGX(NdotL, roughness);
+}
+
+vec3 FresnelSchlick(float cosTheta, vec3 F0)
+{
+    return F0 + (1.0 - F0) * pow(clamp(1.0 - cosTheta, 0.0, 1.0), 5.0);
+}
+
+void main()
+{
+    CLIP_APPLY;
+
+    vec4 albedoTex = texture(u_albedo, v_uv);
+    vec3 albedo = albedoTex.rgb * u_baseColor;
+
+    vec3 N = normalize(v_normal);
+    vec3 T = normalize(v_tangent - N * dot(N, v_tangent));
+    vec3 B = cross(N, T) * v_tangentSign;
+    mat3 TBN = mat3(T, B, N);
+    vec3 nmap = texture(u_normalMap, v_uv).xyz * 2.0 - 1.0;
+    N = normalize(TBN * nmap);
+
+    vec3 V = normalize(u_cameraPos - v_worldPos);
+    vec3 L = normalize(-u_lightDir);
+    vec3 H = normalize(V + L);
+
+    float NdotV = max(dot(N, V), 0.0001);
+    float NdotL = max(dot(N, L), 0.0);
+
+    vec3 F0 = mix(vec3(0.04), albedo, u_metallic);
+    float NDF = DistributionGGX(N, H, u_roughness);
+    float G = GeometrySmith(NdotV, NdotL, u_roughness);
+    vec3 F = FresnelSchlick(max(dot(H, V), 0.0), F0);
+
+    vec3 numerator = NDF * G * F;
+    float denom = 4.0 * NdotV * NdotL + 1e-4;
+    vec3 specular = numerator / denom;
+
+    vec3 kS = F;
+    vec3 kD = (vec3(1.0) - kS) * (1.0 - u_metallic);
+
+    // no CSM shadow test on the direct term (see the block comment above)
+    // — the baked lightmap's alpha channel stands in for it instead
+    // (LightmapBaker writes 1=sun-visible, 0=occluded there), since the
+    // bake is the only thing that can represent this mesh in shadow at all.
+    vec4 lm = texture(u_lightmap, v_uv2);
+    vec3 direct = (kD * albedo / 3.14159265 + specular) * NdotL * lm.a;
+    vec3 gi = lm.rgb * albedo;
+
+    OutColor = vec4(gi + direct, albedoTex.a);
+    OutNormal = vec4(normalize(v_normalView), 0.0);
+}
+)";
+
 // ── BSP lightmapped shader: no tangents, uv2 for lightmap ──────────────────
 // Vertex: pos(0) normal(1) uv(3) uv2(4)  —  no tangent(2)
 // Fragment: diffuse * lightmap * lambert, no shadows

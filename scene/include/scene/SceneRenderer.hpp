@@ -521,6 +521,19 @@ private:
     gl::i32 m_locBspClipPlane = -1;
     gl::i32 m_locBspCameraPos = -1;
 
+    // lightmapped PBR pass (uv2, normal map, no CSM, no local lights — see
+    // kLmVS/FS's own doc comment for why)
+    gl::Shader m_lightmap;
+    gl::i32 m_locLmModel = -1;
+    gl::i32 m_locLmViewProj = -1;
+    gl::i32 m_locLmView = -1;
+    gl::i32 m_locLmClipPlane = -1;
+    gl::i32 m_locLmLightDir = -1;
+    gl::i32 m_locLmCameraPos = -1;
+    gl::i32 m_locLmBaseColor = -1;
+    gl::i32 m_locLmMetallic = -1;
+    gl::i32 m_locLmRoughness = -1;
+
     // shadow pass (CSM): depth-only views into a depth array, one layer per
     // cascade, consumed by the forward shader
     gl::Shader m_depth;

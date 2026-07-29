@@ -70,6 +70,7 @@ public:
     // vertices). Only BSP meshes use this — other meshes stay unchanged.
     void set_lightmap_uvs(const Vec2* uvs, u32 count);
     bool has_lightmap_uvs() const { return m_has_lightmap_uvs; }
+    const std::vector<Vec2>& lightmap_uvs() const { return m_lightmapUVs; } // for save
 
     // ── GPU ──
     void upload();         // builds the GL buffers/VAO from the CPU data
@@ -129,4 +130,5 @@ private:
     // lightmap UVs (optional, only BSP meshes)
     gl::Buffer m_uv2_vbo;
     bool m_has_lightmap_uvs = false;
+    std::vector<Vec2> m_lightmapUVs; // CPU copy, kept for save() round-tripping
 };

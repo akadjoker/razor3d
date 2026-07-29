@@ -11,3 +11,4 @@ mesh2h3d/bin/
 imgui.ini
 TODO.md
 /projects/
+__pycache__/

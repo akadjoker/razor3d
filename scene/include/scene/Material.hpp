@@ -51,6 +51,12 @@ public:
     gl::Texture* detail = nullptr;
     float detail_scale = 40.f;
 
+    // baked lightmap (sampled via uv2, additive on top of direct lighting)
+    // for regular (non-BSP) meshes — independent of `detail`/`lightmapped`,
+    // which are BSP's own separate mechanism (BSP reuses `detail` as its
+    // lightmap slot; don't conflate the two paths).
+    gl::Texture* lightmap = nullptr;
+
     bool double_sided = false; // disables backface culling for this item
     bool unlit = false;        // skip lighting: output the flat color/texture
     bool lightmapped = false;  // BSP: modulate diffuse * detail using uv2

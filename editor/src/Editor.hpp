@@ -158,7 +158,8 @@ private:
     void RegisterMaterialTextures(const std::vector<class Material*>& mats); // shared by both above
     void RegisterExternalTexture(gl::Texture* tex); // helper for the above, one texture at a time
     class Mesh* WriteMeshAsH3DAsset(const std::string& baseName, class Mesh* mesh,
-                                    const std::vector<class Material*>& materials); // shared by SaveMeshInstanceAsH3D/SaveAssetAsH3D
+                                    const std::vector<class Material*>& materials,
+                                    std::string* outAssetName = nullptr); // shared by SaveMeshInstanceAsH3D/SaveAssetAsH3D
     std::filesystem::path BrowseStartDir() const; // AppSettings' last browsed folder, falling back to cwd
 
     SDL_Window* m_window;

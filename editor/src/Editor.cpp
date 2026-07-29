@@ -388,6 +388,7 @@ void Editor::RegisterMaterialTextures(const std::vector<Material*>& mats)
         if (!mat) continue;
         RegisterExternalTexture(mat->diffuse);
         RegisterExternalTexture(mat->detail);
+        RegisterExternalTexture(mat->lightmap);
         if (PBRMaterial* pbr = mat->as<PBRMaterial>()) RegisterExternalTexture(pbr->normal_map);
     }
 }
@@ -454,7 +455,8 @@ void Editor::ImportAssetFolder(const std::string& dirPath)
 // SaveAssetAsH3D (a Project asset, converted as-loaded, no instance
 // involved) — writes mesh+materials as a new .h3d Project asset and
 // returns the freshly reloaded Mesh*, or null on failure (already logged).
-Mesh* Editor::WriteMeshAsH3DAsset(const std::string& baseName, Mesh* mesh, const std::vector<Material*>& materials)
+Mesh* Editor::WriteMeshAsH3DAsset(const std::string& baseName, Mesh* mesh, const std::vector<Material*>& materials,
+                                  std::string* outAssetName)
 {
     if (!m_project || !mesh) return nullptr;
 
@@ -476,6 +478,15 @@ Mesh* Editor::WriteMeshAsH3DAsset(const std::string& baseName, Mesh* mesh, const
         return nullptr;
     }
 
+    // capture the .h3d's own asset name BEFORE RegisterMeshTextures runs —
+    // it pushes its OWN new asset entries (one per texture), so
+    // assets().back() means something completely different by the time
+    // this function returns (was silently corrupting mi->set_asset_name()
+    // below into a TEXTURE's name, not the mesh's own — found while
+    // debugging why a repeatedly re-baked lightmap mesh ended up pointing
+    // at garbage assets like "Wall69.png2.h3d")
+    if (outAssetName) *outAssetName = assetName;
+
     RegisterMeshTextures(reloaded);
     m_project->Save();
     return reloaded;
@@ -490,11 +501,12 @@ void Editor::SaveMeshInstanceAsH3D(MeshInstance* mi)
                                                                 : mi->get_name();
     if (baseName.empty()) baseName = "mesh";
 
-    Mesh* reloaded = WriteMeshAsH3DAsset(baseName, mi->get_mesh(), mi->get_materials());
+    std::string assetName;
+    Mesh* reloaded = WriteMeshAsH3DAsset(baseName, mi->get_mesh(), mi->get_materials(), &assetName);
     if (!reloaded) return;
 
     mi->set_mesh(reloaded);
-    mi->set_asset_name(m_project->assets().back().name);
+    mi->set_asset_name(assetName);
     mi->set_primitive_name(std::string());
 }
 

@@ -188,6 +188,7 @@ void Mesh::compute_tangents()
 void Mesh::set_lightmap_uvs(const Vec2* uvs, u32 count)
 {
     if (!uvs || count == 0 || count != (u32)m_vertices.size()) return;
+    m_lightmapUVs.assign(uvs, uvs + count);
     m_uv2_vbo.Allocate(gl::BufferType::ARRAY, uvs, count * sizeof(Vec2),
                        gl::UsageType::STATIC_DRAW);
     m_has_lightmap_uvs = true;
