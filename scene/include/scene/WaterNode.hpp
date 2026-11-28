@@ -33,9 +33,9 @@ public:
 
     // ── look ──
     Vec3 water_color = Vec3(0.10f, 0.30f, 0.35f); // tint mixed into the result
-    float wave_speed = 0.03f;                     // distortion scroll speed
-    float distortion = 0.012f;                    // distortion strength (UV units)
-    float wave_tiling = 6.f;                      // distortion pattern repeats
+    float wave_speed = 0.05f;                     // distortion scroll speed
+    float distortion = 0.30f;                    // distortion strength (UV units) — bigger = bigger ripples
+    float wave_tiling = 3.f;                      // distortion pattern repeats — lower = bigger waves
     float color_mix = 0.18f;                      // 0 = pure refl/refr, 1 = flat tint
 
     float time() const { return m_time; }

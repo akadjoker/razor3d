@@ -174,8 +174,8 @@ int main(int argc, char** argv)
     }
     renderer.set_clear_color(0.62f, 0.74f, 0.88f);
     renderer.set_sky_enabled(true);          // procedural sky follows the sun
-    renderer.enable_shadows(4, 2048, 300.f); // island shadows + godray source
-    renderer.enable_post(true);              // HDR + filmic tonemap + godrays
+    renderer.enable_shadows(4, 2048, 300.f); // island shadows
+    // renderer.enable_post(true);           // HDR + filmic tonemap + godrays — off: raw scene
 
     // time of day drives the sun: T advances, G rewinds (COREGL_TOD sets it)
     float timeOfDay = getenv("COREGL_TOD") ? (float)atof(getenv("COREGL_TOD")) : 0.9f;
@@ -230,6 +230,7 @@ int main(int argc, char** argv)
     ocean->set_position(0.f, 0.f, 0.f);
     ocean->bump = bumpTex;
     ocean->foam = foamTex;
+    ocean->color_blend = 0.6f; // less bright-sky refl/refr, more deep ocean_color
 
     Camera3D* camera = scene.root().create_child<Camera3D>("fly");
     // the ocean shader linearizes depth with near 0.1 / far 1000

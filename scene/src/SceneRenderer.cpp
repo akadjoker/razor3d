@@ -2392,6 +2392,9 @@ void SceneRenderer::render(Scene& scene, int viewport_w, int viewport_h)
 void SceneRenderer::run_post_chain(int viewport_w, int viewport_h, const Mat4& view, const Mat4& proj,
                                    const Vec3& cameraPos, gl::FrameBuffer* finalTarget)
 {
+
+   
+
     gl::Renderer::SetDepthTest(false);
     gl::Renderer::SetCull(gl::CullMode::NONE);
 
@@ -2408,130 +2411,130 @@ void SceneRenderer::run_post_chain(int viewport_w, int viewport_h, const Mat4& v
 
     const gl::Texture* colorSrc = &m_hdrColor;
 
-    if (m_ssao_enabled)
-    {
-        // raw hemisphere AO from the depth buffer into m_ssaoColor
-        m_ssaoFbo.Bind();
-        gl::Renderer::Viewport(0, 0, viewport_w, viewport_h);
-        m_ssao.Bind();
-        m_hdrDepth.Bind(0);
-        m_ssaoNoise.Bind(1);
-        m_hdrNormal.Bind(2);
-        m_ssao.SetMat4("u_proj", proj.x);
-        Mat4 invProj = Mat4::Inverse(proj);
-        m_ssao.SetMat4("u_invProj", invProj.x);
-        m_ssao.SetVec2("u_noiseScale", (float)viewport_w / 8.f, (float)viewport_h / 8.f);
-        m_ssao.SetFloat("u_radius", m_ssaoRadius);
-        m_ssao.SetFloat("u_bias", 0.025f);
-        m_ssao.SetFloat("u_strength", m_ssaoStrength);
-        gl::Renderer::DrawFullscreenTriangle();
+    // if (m_ssao_enabled)
+    // {
+    //     // raw hemisphere AO from the depth buffer into m_ssaoColor
+    //     m_ssaoFbo.Bind();
+    //     gl::Renderer::Viewport(0, 0, viewport_w, viewport_h);
+    //     m_ssao.Bind();
+    //     m_hdrDepth.Bind(0);
+    //     m_ssaoNoise.Bind(1);
+    //     m_hdrNormal.Bind(2);
+    //     m_ssao.SetMat4("u_proj", proj.x);
+    //     Mat4 invProj = Mat4::Inverse(proj);
+    //     m_ssao.SetMat4("u_invProj", invProj.x);
+    //     m_ssao.SetVec2("u_noiseScale", (float)viewport_w / 8.f, (float)viewport_h / 8.f);
+    //     m_ssao.SetFloat("u_radius", m_ssaoRadius);
+    //     m_ssao.SetFloat("u_bias", 0.025f);
+    //     m_ssao.SetFloat("u_strength", m_ssaoStrength);
+    //     gl::Renderer::DrawFullscreenTriangle();
 
-        // blur the noise out and multiply straight into the color chain
-        gl::FrameBuffer* dst = otherTarget(colorSrc);
-        dst->Bind();
-        gl::Renderer::Viewport(0, 0, viewport_w, viewport_h);
-        m_ssaoBlur.Bind();
-        m_ssaoColor.Bind(0);
-        const_cast<gl::Texture*>(colorSrc)->Bind(1);
-        m_ssaoBlur.SetVec2("u_texelSize", 1.f / (float)viewport_w, 1.f / (float)viewport_h);
-        gl::Renderer::DrawFullscreenTriangle();
-        colorSrc = otherTexture(colorSrc);
-    }
+    //     // blur the noise out and multiply straight into the color chain
+    //     gl::FrameBuffer* dst = otherTarget(colorSrc);
+    //     dst->Bind();
+    //     gl::Renderer::Viewport(0, 0, viewport_w, viewport_h);
+    //     m_ssaoBlur.Bind();
+    //     m_ssaoColor.Bind(0);
+    //     const_cast<gl::Texture*>(colorSrc)->Bind(1);
+    //     m_ssaoBlur.SetVec2("u_texelSize", 1.f / (float)viewport_w, 1.f / (float)viewport_h);
+    //     gl::Renderer::DrawFullscreenTriangle();
+    //     colorSrc = otherTexture(colorSrc);
+    // }
 
-    if (m_godrays_enabled && m_cascades > 0)
-    {
-        // volumetric sun: march the LAST cascade through the scene depth
-        gl::FrameBuffer* dst = otherTarget(colorSrc);
-        dst->Bind();
-        gl::Renderer::Viewport(0, 0, viewport_w, viewport_h);
-        m_godray.Bind();
-        const_cast<gl::Texture*>(colorSrc)->Bind(0);
-        m_hdrDepth.Bind(1);
-        m_shadowTex.Bind(2);
-        const int last = m_cascades - 1;
-        m_godray.SetMat4("u_lightMat", m_cascadeMat[last].x);
-        m_godray.SetFloat("u_lastLayer", (float)last);
-        Mat4 invViewProj = Mat4::Inverse(proj * view);
-        m_godray.SetMat4("u_invViewProj", invViewProj.x);
-        m_godray.SetVec3("u_cameraPos", cameraPos.x, cameraPos.y, cameraPos.z);
-        m_godray.SetVec3("u_lightDir", m_lightDir.x, m_lightDir.y, m_lightDir.z);
-        m_godray.SetVec3("u_lightColor", 1.0f, 0.92f, 0.78f);
-        m_godray.SetVec4("u_params", 24.f, 1.4f, 1.10f, 900.f);
-        m_godray.SetFloat("u_asymmetry", 0.7f);
-        gl::Renderer::DrawFullscreenTriangle();
-        colorSrc = otherTexture(colorSrc);
-    }
+    // if (m_godrays_enabled && m_cascades > 0)
+    // {
+    //     // volumetric sun: march the LAST cascade through the scene depth
+    //     gl::FrameBuffer* dst = otherTarget(colorSrc);
+    //     dst->Bind();
+    //     gl::Renderer::Viewport(0, 0, viewport_w, viewport_h);
+    //     m_godray.Bind();
+    //     const_cast<gl::Texture*>(colorSrc)->Bind(0);
+    //     m_hdrDepth.Bind(1);
+    //     m_shadowTex.Bind(2);
+    //     const int last = m_cascades - 1;
+    //     m_godray.SetMat4("u_lightMat", m_cascadeMat[last].x);
+    //     m_godray.SetFloat("u_lastLayer", (float)last);
+    //     Mat4 invViewProj = Mat4::Inverse(proj * view);
+    //     m_godray.SetMat4("u_invViewProj", invViewProj.x);
+    //     m_godray.SetVec3("u_cameraPos", cameraPos.x, cameraPos.y, cameraPos.z);
+    //     m_godray.SetVec3("u_lightDir", m_lightDir.x, m_lightDir.y, m_lightDir.z);
+    //     m_godray.SetVec3("u_lightColor", 1.0f, 0.92f, 0.78f);
+    //     m_godray.SetVec4("u_params", 24.f, 1.4f, 1.10f, 900.f);
+    //     m_godray.SetFloat("u_asymmetry", 0.7f);
+    //     gl::Renderer::DrawFullscreenTriangle();
+    //     colorSrc = otherTexture(colorSrc);
+    // }
 
-    if (m_bloom_enabled)
-    {
-        // 1) bright-pass extract, full-res source into level 0
-        m_bloomFbo[0].Bind();
-        gl::Renderer::Viewport(0, 0, m_bloomMipW[0], m_bloomMipH[0]);
-        m_bloomExtract.Bind();
-        const_cast<gl::Texture*>(colorSrc)->Bind(0);
-        m_bloomExtract.SetFloat("u_threshold", m_bloomThreshold);
-        m_bloomExtract.SetFloat("u_exposure", m_exposure);
-        gl::Renderer::DrawFullscreenTriangle();
+    // if (m_bloom_enabled)
+    // {
+    //     // 1) bright-pass extract, full-res source into level 0
+    //     m_bloomFbo[0].Bind();
+    //     gl::Renderer::Viewport(0, 0, m_bloomMipW[0], m_bloomMipH[0]);
+    //     m_bloomExtract.Bind();
+    //     const_cast<gl::Texture*>(colorSrc)->Bind(0);
+    //     m_bloomExtract.SetFloat("u_threshold", m_bloomThreshold);
+    //     m_bloomExtract.SetFloat("u_exposure", m_exposure);
+    //     gl::Renderer::DrawFullscreenTriangle();
 
-        // 2) downsample the rest of the chain, level i-1 -> level i
-        m_bloomDownsample.Bind();
-        for (int i = 1; i < kBloomMips; ++i)
-        {
-            m_bloomFbo[i].Bind();
-            gl::Renderer::Viewport(0, 0, m_bloomMipW[i], m_bloomMipH[i]);
-            m_bloomColor[i - 1].Bind(0);
-            gl::Renderer::DrawFullscreenTriangle();
-        }
+    //     // 2) downsample the rest of the chain, level i-1 -> level i
+    //     m_bloomDownsample.Bind();
+    //     for (int i = 1; i < kBloomMips; ++i)
+    //     {
+    //         m_bloomFbo[i].Bind();
+    //         gl::Renderer::Viewport(0, 0, m_bloomMipW[i], m_bloomMipH[i]);
+    //         m_bloomColor[i - 1].Bind(0);
+    //         gl::Renderer::DrawFullscreenTriangle();
+    //     }
 
-        // 3) blur each level in place (horizontal into the scratch
-        // buffer, vertical back into m_bloomColor[i]) — small-radius
-        // taps, but each level is already a fraction of the size of
-        // the one before, so the same taps cover proportionally more
-        // of the image the smaller the level gets
-        m_bloomBlur.Bind();
-        for (int i = 0; i < kBloomMips; ++i)
-        {
-            int mw = m_bloomMipW[i], mh = m_bloomMipH[i];
-            gl::Renderer::Viewport(0, 0, mw, mh);
+    //     // 3) blur each level in place (horizontal into the scratch
+    //     // buffer, vertical back into m_bloomColor[i]) — small-radius
+    //     // taps, but each level is already a fraction of the size of
+    //     // the one before, so the same taps cover proportionally more
+    //     // of the image the smaller the level gets
+    //     m_bloomBlur.Bind();
+    //     for (int i = 0; i < kBloomMips; ++i)
+    //     {
+    //         int mw = m_bloomMipW[i], mh = m_bloomMipH[i];
+    //         gl::Renderer::Viewport(0, 0, mw, mh);
 
-            m_bloomBlurFbo[i].Bind();
-            m_bloomColor[i].Bind(0);
-            m_bloomBlur.SetVec2("u_texelSize", 1.f / (float)mw, 0.f);
-            gl::Renderer::DrawFullscreenTriangle();
+    //         m_bloomBlurFbo[i].Bind();
+    //         m_bloomColor[i].Bind(0);
+    //         m_bloomBlur.SetVec2("u_texelSize", 1.f / (float)mw, 0.f);
+    //         gl::Renderer::DrawFullscreenTriangle();
 
-            m_bloomFbo[i].Bind();
-            m_bloomBlurColor[i].Bind(0);
-            m_bloomBlur.SetVec2("u_texelSize", 0.f, 1.f / (float)mh);
-            gl::Renderer::DrawFullscreenTriangle();
-        }
+    //         m_bloomFbo[i].Bind();
+    //         m_bloomBlurColor[i].Bind(0);
+    //         m_bloomBlur.SetVec2("u_texelSize", 0.f, 1.f / (float)mh);
+    //         gl::Renderer::DrawFullscreenTriangle();
+    //     }
 
-        // 4) upsample-add smallest to largest — each add samples the
-        // smaller (already-combined) level at the bigger level's UVs,
-        // which is a free bilinear upsample, into the scratch buffer
-        // that level's blur pass just finished using
-        m_bloomUpsample.Bind();
-        const gl::Texture* accum = &m_bloomColor[kBloomMips - 1];
-        for (int i = kBloomMips - 2; i >= 0; --i)
-        {
-            m_bloomBlurFbo[i].Bind();
-            gl::Renderer::Viewport(0, 0, m_bloomMipW[i], m_bloomMipH[i]);
-            m_bloomColor[i].Bind(0);
-            const_cast<gl::Texture*>(accum)->Bind(1);
-            gl::Renderer::DrawFullscreenTriangle();
-            accum = &m_bloomBlurColor[i];
-        }
+    //     // 4) upsample-add smallest to largest — each add samples the
+    //     // smaller (already-combined) level at the bigger level's UVs,
+    //     // which is a free bilinear upsample, into the scratch buffer
+    //     // that level's blur pass just finished using
+    //     m_bloomUpsample.Bind();
+    //     const gl::Texture* accum = &m_bloomColor[kBloomMips - 1];
+    //     for (int i = kBloomMips - 2; i >= 0; --i)
+    //     {
+    //         m_bloomBlurFbo[i].Bind();
+    //         gl::Renderer::Viewport(0, 0, m_bloomMipW[i], m_bloomMipH[i]);
+    //         m_bloomColor[i].Bind(0);
+    //         const_cast<gl::Texture*>(accum)->Bind(1);
+    //         gl::Renderer::DrawFullscreenTriangle();
+    //         accum = &m_bloomBlurColor[i];
+    //     }
 
-        // 5) additive composite back onto the full-res color chain
-        gl::FrameBuffer* dst = otherTarget(colorSrc);
-        dst->Bind();
-        gl::Renderer::Viewport(0, 0, viewport_w, viewport_h);
-        m_bloomComposite.Bind();
-        const_cast<gl::Texture*>(colorSrc)->Bind(0);
-        const_cast<gl::Texture*>(accum)->Bind(1);
-        m_bloomComposite.SetFloat("u_intensity", m_bloomIntensity);
-        gl::Renderer::DrawFullscreenTriangle();
-        colorSrc = otherTexture(colorSrc);
-    }
+    //     // 5) additive composite back onto the full-res color chain
+    //     gl::FrameBuffer* dst = otherTarget(colorSrc);
+    //     dst->Bind();
+    //     gl::Renderer::Viewport(0, 0, viewport_w, viewport_h);
+    //     m_bloomComposite.Bind();
+    //     const_cast<gl::Texture*>(colorSrc)->Bind(0);
+    //     const_cast<gl::Texture*>(accum)->Bind(1);
+    //     m_bloomComposite.SetFloat("u_intensity", m_bloomIntensity);
+    //     gl::Renderer::DrawFullscreenTriangle();
+    //     colorSrc = otherTexture(colorSrc);
+    // }
 
     // filmic tonemap into finalTarget — null means the screen, offset+
     // scaled by render_fit()'s rect if in effect (same as draw_view()'s own

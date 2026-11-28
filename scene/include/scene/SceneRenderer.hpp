@@ -738,7 +738,7 @@ private:
     int m_bloomMipW[kBloomMips] = {}, m_bloomMipH[kBloomMips] = {};
     bool m_bloom_enabled = false;
     float m_bloomThreshold = 1.0f;
-    float m_bloomIntensity = 0.6f;
+    float m_bloomIntensity = 0.35f;
 
     // ssao: raw hemisphere-kernel AO into m_ssaoColor, then blurred+composited
     // straight into the ping-pong color chain (see render())

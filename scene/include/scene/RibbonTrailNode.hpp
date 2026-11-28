@@ -10,16 +10,7 @@ namespace gl
 class Texture;
 }
 
-// Ogre-style ribbon trail: each "chain" follows an emitter Node3D and
-// records a history of world positions in a ring buffer. Elements are
-// evenly spaced (trailLength / maxElements) — when the emitter moves far
-// enough, a new element is "baked"; when the buffer is full, the tail
-// smoothly shrinks for a graceful fade-out instead of popping.
-//
-// On rebuild (called by the renderer once the camera basis is known), a
-// strip of camera-facing quads is baked into a dynamic Mesh with color
-// riding in the tangent slot — reusing the particle shader. Drawn in the
-// transparent pass with depth-write off.
+ 
 class RibbonTrailNode : public Node3D
 {
 public:

@@ -153,7 +153,7 @@ int main(int argc, char** argv)
     }
     renderer.set_light_dir(Vec3(0.4f, -0.7f, 0.3f));
     renderer.set_clear_color(0.55f, 0.70f, 0.85f);
-    renderer.enable_shadows(4, 2048, 250.f); // CSM composes with the water views
+    //renderer.enable_shadows(4, 2048, 250.f); // CSM composes with the water views
 
     // the tree; meshes/materials are owned by the scene, textures by the
     // AssetManager — no naked new, no manual frees
@@ -202,12 +202,12 @@ int main(int argc, char** argv)
     // points along +Z (toward the camera's start position) instead of up.
     // MirrorNode is its own thing (reflection-only, no waves/refraction),
     // not a water variant.
-    MirrorNode* mirror = scene.root().create_child<MirrorNode>("mirror");
-    mirror->set_size(6.f);
-    mirror->set_euler(Vec3(1.5707963f, 0.f, 0.f));
-    mirror->set_position(0.f, 10.f, 25.f);
-    mirror->tint = Vec3(0.05f, 0.05f, 0.08f);
-    mirror->reflectivity = 0.15f;
+    // MirrorNode* mirror = scene.root().create_child<MirrorNode>("mirror");
+    // mirror->set_size(6.f);
+    // mirror->set_euler(Vec3(1.5707963f, 0.f, 0.f));
+    // mirror->set_position(0.f, 10.f, 25.f);
+    // mirror->tint = Vec3(0.05f, 0.05f, 0.08f);
+    // mirror->reflectivity = 0.15f;
 
     Camera3D* camera = scene.root().create_child<Camera3D>("fly");
     camera->set_perspective(55.f, 0.1f, 600.f);
